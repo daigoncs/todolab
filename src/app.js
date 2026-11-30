@@ -1,4 +1,5 @@
 import {
+  AssistenteProjeto,
   DistribuidorTarefas,
   IntegracaoGitHub,
   PlanejadorSprintIA,
@@ -9,6 +10,7 @@ const store = new TodoStore();
 const planejadorSprints = new PlanejadorSprintIA(store);
 const distribuidorTarefas = new DistribuidorTarefas(store);
 const integracaoGitHub = new IntegracaoGitHub();
+const assistenteProjeto = new AssistenteProjeto(store);
 const planejamentoAtualPorSprint = new Map();
 let distribuicaoAtualId = null;
 const form = document.querySelector("#todo-form");
@@ -156,6 +158,43 @@ githubSection.append(
   githubResults,
 );
 distribuicaoSection.after(githubSection);
+
+const chatSection = document.createElement("section");
+chatSection.className = "project-chat";
+const chatHeading = document.createElement("h2");
+chatHeading.textContent = "Chat do projeto";
+const chatAviso = document.createElement("p");
+chatAviso.textContent =
+  "Respostas locais baseadas nas tarefas e Sprints cadastradas neste navegador. " +
+  "Este protótipo não usa um provedor de IA e não implementa autenticação ou permissões.";
+const chatHistorico = document.createElement("div");
+chatHistorico.setAttribute("role", "log");
+chatHistorico.setAttribute("aria-live", "polite");
+chatHistorico.setAttribute("aria-relevant", "additions");
+const chatForm = document.createElement("form");
+chatForm.setAttribute("aria-label", "Perguntar ao chat do projeto");
+const chatLabel = document.createElement("label");
+chatLabel.htmlFor = "project-chat-input";
+chatLabel.textContent = "Pergunte sobre tarefas, Sprints ou riscos";
+const chatInput = document.createElement("input");
+chatInput.id = "project-chat-input";
+chatInput.name = "question";
+chatInput.type = "text";
+chatInput.autocomplete = "off";
+chatInput.placeholder = "Ex.: Quais tarefas estão atrasadas?";
+const chatSubmit = document.createElement("button");
+chatSubmit.type = "submit";
+chatSubmit.textContent = "Enviar";
+chatForm.append(chatLabel, chatInput, chatSubmit);
+chatSection.append(chatHeading, chatAviso, chatHistorico, chatForm);
+githubSection.after(chatSection);
+
+function adicionarMensagemChat(tipo, texto) {
+  const mensagem = document.createElement("p");
+  mensagem.className = `project-chat__message project-chat__message--${tipo}`;
+  mensagem.textContent = texto;
+  chatHistorico.append(mensagem);
+}
 
 function criarBotaoSprint(rotulo, aoClicar) {
   const botao = document.createElement("button");
@@ -828,6 +867,31 @@ form.addEventListener("submit", (event) => {
       "Não foi possível salvar a tarefa. O texto continua no campo; tente novamente.";
     formFeedback.classList.add("form-feedback--error");
     input.focus();
+  }
+});
+
+chatForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const pergunta = chatInput.value;
+  if (!pergunta.trim()) {
+    adicionarMensagemChat("assistant", "Digite uma pergunta para começar.");
+    chatInput.focus();
+    return;
+  }
+
+  adicionarMensagemChat("user", pergunta.trim());
+  chatSubmit.disabled = true;
+  try {
+    adicionarMensagemChat("assistant", assistenteProjeto.responder(pergunta));
+    chatInput.value = "";
+  } catch {
+    adicionarMensagemChat(
+      "assistant",
+      "Não foi possível consultar os dados locais do projeto. Tente novamente.",
+    );
+  } finally {
+    chatSubmit.disabled = false;
+    chatInput.focus();
   }
 });
 
