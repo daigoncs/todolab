@@ -1559,6 +1559,7 @@ export class GerenciadorDependencias {
     }
     this.store = store;
   }
+}
 
 export class PlanejadorSprintIA {
   constructor(store, provedor = null) {
