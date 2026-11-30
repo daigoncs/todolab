@@ -1,5 +1,6 @@
 import {
   DistribuidorTarefas,
+  IntegracaoGitHub,
   PlanejadorSprintIA,
   TodoStore,
 } from "./store.js";
@@ -7,6 +8,7 @@ import {
 const store = new TodoStore();
 const planejadorSprints = new PlanejadorSprintIA(store);
 const distribuidorTarefas = new DistribuidorTarefas(store);
+const integracaoGitHub = new IntegracaoGitHub();
 const planejamentoAtualPorSprint = new Map();
 let distribuicaoAtualId = null;
 const form = document.querySelector("#todo-form");
@@ -106,6 +108,47 @@ distribuicaoSection.append(
   distribuicaoResultado,
 );
 sprintSection.after(distribuicaoSection);
+
+const githubSection = document.createElement("section");
+githubSection.className = "github-integration";
+const githubHeading = document.createElement("h2");
+githubHeading.textContent = "Integração com GitHub";
+const githubAviso = document.createElement("p");
+githubAviso.textContent =
+  "Acesso somente a repositórios públicos. Não informe tokens de acesso.";
+
+const githubForm = document.createElement("form");
+githubForm.setAttribute("aria-label", "Conectar repositório GitHub");
+const githubRepoLabel = document.createElement("label");
+githubRepoLabel.textContent = "Repositório (owner/repo)";
+const githubRepoInput = document.createElement("input");
+githubRepoInput.name = "repository";
+githubRepoInput.type = "text";
+githubRepoInput.placeholder = "owner/repo";
+githubRepoInput.required = true;
+githubRepoLabel.append(githubRepoInput);
+const githubConnectButton = document.createElement("button");
+githubConnectButton.type = "submit";
+githubConnectButton.textContent = "Conectar repositório";
+githubForm.append(githubRepoLabel, githubConnectButton);
+
+const githubStatus = document.createElement("p");
+githubStatus.setAttribute("role", "status");
+const githubQueryButton = document.createElement("button");
+githubQueryButton.type = "button";
+githubQueryButton.textContent = "Consultar branches, commits e Pull Requests";
+githubQueryButton.disabled = true;
+const githubResults = document.createElement("section");
+githubResults.setAttribute("aria-label", "Informações do GitHub");
+githubSection.append(
+  githubHeading,
+  githubAviso,
+  githubForm,
+  githubStatus,
+  githubQueryButton,
+  githubResults,
+);
+distribuicaoSection.after(githubSection);
 
 function criarBotaoSprint(rotulo, aoClicar) {
   const botao = document.createElement("button");
@@ -466,6 +509,49 @@ function renderDistribuicao() {
   }
 }
 
+function renderGitHubCollection(titulo, itens, descrever) {
+  const secao = document.createElement("section");
+  const heading = document.createElement("h3");
+  heading.textContent = titulo;
+  const lista = document.createElement("ul");
+  if (itens.length === 0) {
+    const vazio = document.createElement("li");
+    vazio.textContent = "Nenhum item encontrado.";
+    lista.append(vazio);
+  } else {
+    for (const item of itens) {
+      const linha = document.createElement("li");
+      linha.textContent = descrever(item);
+      lista.append(linha);
+    }
+  }
+  secao.append(heading, lista);
+  githubResults.append(secao);
+}
+
+function renderGitHubInfo(informacoes) {
+  githubResults.replaceChildren();
+  const repositorio = document.createElement("p");
+  repositorio.textContent = `Repositório: ${informacoes.repositorio}`;
+  githubResults.append(repositorio);
+  renderGitHubCollection(
+    "Branches (até 100)",
+    informacoes.branches,
+    (branch) => `${branch.nome} — ${branch.sha}`,
+  );
+  renderGitHubCollection(
+    "Commits (até 100)",
+    informacoes.commits,
+    (commit) => `${commit.sha.slice(0, 7)} — ${commit.mensagem.split("\n")[0]}`,
+  );
+  renderGitHubCollection(
+    "Pull Requests (até 100)",
+    informacoes.pullRequests,
+    (pullRequest) =>
+      `#${pullRequest.numero} — ${pullRequest.titulo} (${pullRequest.estado})`,
+  );
+}
+
 function render() {
   const todasAsTarefas = store.listar();
   const tarefas = store.filtrar(filtroAtual);
@@ -712,6 +798,41 @@ gerarDistribuicao.addEventListener("click", async () => {
       erro instanceof Error
         ? erro.message
         : "Não foi possível gerar sugestões de distribuição.";
+  }
+});
+
+githubForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  githubQueryButton.disabled = true;
+  githubResults.replaceChildren();
+  try {
+    const repositorio = await integracaoGitHub.conectar(
+      githubRepoInput.value,
+    );
+    githubStatus.textContent = `Conectado: ${repositorio.nome}.`;
+    githubQueryButton.disabled = false;
+  } catch (erro) {
+    githubStatus.textContent =
+      erro instanceof Error
+        ? erro.message
+        : "Não foi possível conectar ao GitHub.";
+  }
+});
+
+githubQueryButton.addEventListener("click", async () => {
+  githubQueryButton.disabled = true;
+  githubStatus.textContent = "Consultando o GitHub...";
+  try {
+    const informacoes = await integracaoGitHub.consultarInformacoes();
+    renderGitHubInfo(informacoes);
+    githubStatus.textContent = "Consulta concluída.";
+  } catch (erro) {
+    githubStatus.textContent =
+      erro instanceof Error
+        ? erro.message
+        : "Não foi possível consultar o GitHub.";
+  } finally {
+    githubQueryButton.disabled = !integracaoGitHub.repositorio;
   }
 });
 
