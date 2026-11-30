@@ -115,7 +115,9 @@ const githubHeading = document.createElement("h2");
 githubHeading.textContent = "Integração com GitHub";
 const githubAviso = document.createElement("p");
 githubAviso.textContent =
-  "Acesso somente a repositórios públicos. Não informe tokens de acesso.";
+  "Acesso somente a repositórios públicos. Não informe tokens de acesso. " +
+  "Para vincular uma tarefa, use uma branch todolab/<id-da-tarefa>/<descricao>; " +
+  "a sincronização é manual.";
 
 const githubForm = document.createElement("form");
 githubForm.setAttribute("aria-label", "Conectar repositório GitHub");
@@ -138,6 +140,10 @@ const githubQueryButton = document.createElement("button");
 githubQueryButton.type = "button";
 githubQueryButton.textContent = "Consultar branches, commits e Pull Requests";
 githubQueryButton.disabled = true;
+const githubSyncButton = document.createElement("button");
+githubSyncButton.type = "button";
+githubSyncButton.textContent = "Sincronizar histórico nas tarefas";
+githubSyncButton.disabled = true;
 const githubResults = document.createElement("section");
 githubResults.setAttribute("aria-label", "Informações do GitHub");
 githubSection.append(
@@ -146,6 +152,7 @@ githubSection.append(
   githubForm,
   githubStatus,
   githubQueryButton,
+  githubSyncButton,
   githubResults,
 );
 distribuicaoSection.after(githubSection);
@@ -552,6 +559,86 @@ function renderGitHubInfo(informacoes) {
   );
 }
 
+function renderGitHubLink(url, texto) {
+  const item = document.createElement("li");
+  let linkGitHub = false;
+  if (typeof url === "string") {
+    try {
+      const destino = new URL(url);
+      if (
+        destino.protocol === "https:" &&
+        destino.hostname === "github.com" &&
+        !destino.username &&
+        !destino.password
+      ) {
+        const link = document.createElement("a");
+        link.href = destino.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = texto;
+        item.append(link);
+        linkGitHub = true;
+      }
+    } catch {
+      linkGitHub = false;
+    }
+  }
+  if (!linkGitHub) item.textContent = texto;
+  return item;
+}
+
+function renderHistoricoGitHub(tarefa) {
+  const historico = store.obterHistoricoGitHub(tarefa.id);
+  const total =
+    historico.branches.length +
+    historico.commits.length +
+    historico.pullRequests.length;
+  const detalhes = document.createElement("details");
+  const resumo = document.createElement("summary");
+  resumo.textContent = `Histórico GitHub (${total})`;
+  detalhes.append(resumo);
+
+  const identificador = document.createElement("p");
+  identificador.textContent =
+    `ID da tarefa: ${tarefa.id}. Branch esperada: ` +
+    `todolab/${tarefa.id}/descricao`;
+  detalhes.append(identificador);
+
+  const colecoes = [
+    [
+      "Branches",
+      historico.branches,
+      (branch) => `${branch.nome} — ${branch.sha}`,
+    ],
+    [
+      "Commits",
+      historico.commits,
+      (commit) => `${commit.sha}: ${commit.mensagem}`,
+    ],
+    [
+      "Pull Requests",
+      historico.pullRequests,
+      (pullRequest) =>
+        `#${pullRequest.numero} — ${pullRequest.titulo} (${pullRequest.estado})`,
+    ],
+  ];
+  for (const [titulo, eventos, descrever] of colecoes) {
+    const heading = document.createElement("h4");
+    heading.textContent = titulo;
+    const lista = document.createElement("ul");
+    for (const evento of eventos) {
+      lista.append(renderGitHubLink(evento.url, descrever(evento)));
+    }
+    if (eventos.length === 0) {
+      const vazio = document.createElement("li");
+      vazio.textContent = "Nenhum registro.";
+      lista.append(vazio);
+    }
+    detalhes.append(heading, lista);
+  }
+  return detalhes;
+}
+
 function render() {
   const todasAsTarefas = store.listar();
   const tarefas = store.filtrar(filtroAtual);
@@ -688,7 +775,7 @@ function render() {
       render();
     });
 
-    item.append(checkbox, title, meta, remove);
+    item.append(checkbox, title, meta, renderHistoricoGitHub(tarefa), remove);
     list.append(item);
   }
 
@@ -804,6 +891,7 @@ gerarDistribuicao.addEventListener("click", async () => {
 githubForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   githubQueryButton.disabled = true;
+  githubSyncButton.disabled = true;
   githubResults.replaceChildren();
   try {
     const repositorio = await integracaoGitHub.conectar(
@@ -811,6 +899,7 @@ githubForm.addEventListener("submit", async (event) => {
     );
     githubStatus.textContent = `Conectado: ${repositorio.nome}.`;
     githubQueryButton.disabled = false;
+    githubSyncButton.disabled = false;
   } catch (erro) {
     githubStatus.textContent =
       erro instanceof Error
@@ -833,6 +922,28 @@ githubQueryButton.addEventListener("click", async () => {
         : "Não foi possível consultar o GitHub.";
   } finally {
     githubQueryButton.disabled = !integracaoGitHub.repositorio;
+  }
+});
+
+githubSyncButton.addEventListener("click", async () => {
+  githubQueryButton.disabled = true;
+  githubSyncButton.disabled = true;
+  githubStatus.textContent = "Sincronizando histórico nas tarefas...";
+  try {
+    const resultado = await integracaoGitHub.sincronizarTarefas(store);
+    githubStatus.textContent =
+      `Sincronização concluída: ${resultado.novos} novos, ` +
+      `${resultado.atualizados} atualizados e ` +
+      `${resultado.duplicados} duplicados ignorados.`;
+    render();
+  } catch (erro) {
+    githubStatus.textContent =
+      erro instanceof Error
+        ? erro.message
+        : "Não foi possível sincronizar o histórico do GitHub.";
+  } finally {
+    githubQueryButton.disabled = !integracaoGitHub.repositorio;
+    githubSyncButton.disabled = !integracaoGitHub.repositorio;
   }
 });
 
