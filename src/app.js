@@ -5,13 +5,42 @@ import {
   TodoStore,
 } from "./store.js";
 
+import {
+  calcularIndicadores,
+  calcularProgressoSprints,
+  calcularTarefasBloqueadas,
+  calcularDistribuicaoResponsaveis,
+  calcularRiscos,
+  calcularProdutividade,
+} from "./dashboard.js";
+
 const store = new TodoStore();
+const dashboardSection = document.createElement("section");
+dashboardSection.className = "dashboard";
+dashboardSection.setAttribute("aria-label", "Dashboard de projetos");
+
+const dashboardTitle = document.createElement("h2");
+dashboardTitle.textContent = "Dashboard de Projetos";
+
+const dashboardHeader = document.createElement("div");
+dashboardHeader.className = "dashboard__header";
+const dashboardUpdated = document.createElement("p");
+dashboardUpdated.className = "dashboard__updated";
+dashboardUpdated.textContent = "Dados atualizados com o projeto";
+dashboardHeader.append(dashboardTitle, dashboardUpdated);
+
+const dashboardContent = document.createElement("div");
+dashboardContent.className = "dashboard-content";
+
+dashboardSection.append(dashboardHeader, dashboardContent);
+
 const planejadorSprints = new PlanejadorSprintIA(store);
 const distribuidorTarefas = new DistribuidorTarefas(store);
 const integracaoGitHub = new IntegracaoGitHub();
 const planejamentoAtualPorSprint = new Map();
 let distribuicaoAtualId = null;
 const form = document.querySelector("#todo-form");
+form.closest(".workbench").before(dashboardSection);
 const input = document.querySelector("#todo-input");
 const priorityInput = document.querySelector("#todo-priority");
 const deadlineInput = document.querySelector("#todo-deadline");
@@ -167,6 +196,7 @@ function criarBotaoSprint(rotulo, aoClicar) {
 
 function renderSprints() {
   sprintList.replaceChildren();
+  renderDashboard();
   for (const sprint of store.listarSprints()) {
     const artigo = document.createElement("article");
     artigo.className = "sprint";
@@ -408,6 +438,7 @@ function renderSprints() {
 
 function renderDistribuicao() {
   integrantesList.replaceChildren();
+  renderDashboard();
   for (const integrante of distribuidorTarefas.listarIntegrantes()) {
     const item = document.createElement("li");
     item.textContent = integrante;
@@ -639,6 +670,103 @@ function renderHistoricoGitHub(tarefa) {
   return detalhes;
 }
 
+function renderDashboard() {
+  const tarefas = store.listar();
+  const indicadores = calcularIndicadores(tarefas);
+  const sprints = calcularProgressoSprints(store);
+  const produtividade = calcularProdutividade(tarefas);
+
+  dashboardContent.replaceChildren();
+
+  const cards = [
+    ["Total de tarefas", indicadores.total],
+    ["Concluídas", indicadores.concluidas],
+    ["Em andamento", indicadores.andamento],
+    ["Atrasadas", indicadores.atrasadas],
+    ["Bloqueadas", calcularTarefasBloqueadas(store)],
+    ["Taxa de conclusão", `${produtividade.taxaConclusao}%`],
+  ];
+
+  for (const [titulo, valor] of cards) {
+    const card = document.createElement("article");
+    card.className = "dashboard-card";
+    const label = document.createElement("h3");
+    label.textContent = titulo;
+    const numero = document.createElement("strong");
+    numero.textContent = String(valor);
+    card.append(label, numero);
+    dashboardContent.append(card);
+  }
+
+  const distribuicaoCard = document.createElement("article");
+  distribuicaoCard.className = "dashboard-card";
+  const distribuicaoTitulo = document.createElement("h3");
+  distribuicaoTitulo.textContent = "Tarefas por responsável";
+  distribuicaoCard.append(distribuicaoTitulo);
+  const distribuicao = calcularDistribuicaoResponsaveis(tarefas);
+  const entradasDistribuicao = Object.entries(distribuicao);
+  if (entradasDistribuicao.length === 0) {
+    const vazio = document.createElement("p");
+    vazio.textContent = "Nenhuma tarefa cadastrada.";
+    distribuicaoCard.append(vazio);
+  } else {
+    for (const [responsavel, quantidade] of entradasDistribuicao) {
+      const linha = document.createElement("p");
+      linha.textContent = `${responsavel}: ${quantidade}`;
+      distribuicaoCard.append(linha);
+    }
+  }
+  dashboardContent.append(distribuicaoCard);
+
+  const riscosCard = document.createElement("article");
+  riscosCard.className = "dashboard-card";
+  const riscosTitulo = document.createElement("h3");
+  riscosTitulo.textContent = "Riscos identificados pela IA";
+  riscosCard.append(riscosTitulo);
+  const riscos = calcularRiscos(store);
+  if (riscos.length === 0) {
+    const vazio = document.createElement("p");
+    vazio.textContent = "Nenhum risco crítico identificado.";
+    riscosCard.append(vazio);
+  } else {
+    for (const risco of riscos) {
+      const linha = document.createElement("p");
+      linha.textContent = `${risco.titulo}: ${risco.analise.nivelRisco}`;
+      riscosCard.append(linha);
+    }
+  }
+  dashboardContent.append(riscosCard);
+
+  if (sprints.length === 0) {
+    const sprintVazia = document.createElement("article");
+    sprintVazia.className = "dashboard-card";
+    const titulo = document.createElement("h3");
+    titulo.textContent = "Progresso das Sprints";
+    const vazio = document.createElement("p");
+    vazio.textContent = "Nenhuma Sprint cadastrada.";
+    sprintVazia.append(titulo, vazio);
+    dashboardContent.append(sprintVazia);
+  } else {
+    for (const sprint of sprints) {
+      const card = document.createElement("article");
+      card.className = "dashboard-card";
+      const titulo = document.createElement("h3");
+      titulo.textContent = sprint.nome;
+      const progresso = document.createElement("progress");
+      progresso.max = 100;
+      progresso.value = sprint.percentual;
+      progresso.setAttribute(
+        "aria-label",
+        `Progresso de ${sprint.nome}: ${sprint.percentual}%`,
+      );
+      const percentual = document.createElement("span");
+      percentual.textContent = `${sprint.percentual}%`;
+      card.append(titulo, progresso, percentual);
+      dashboardContent.append(card);
+    }
+  }
+}
+
 function render() {
   const todasAsTarefas = store.listar();
   const tarefas = store.filtrar(filtroAtual);
@@ -703,6 +831,7 @@ function render() {
             `Marcar ${title.textContent} como concluída`,
           );
           remove.setAttribute("aria-label", `Remover ${title.textContent}`);
+          if (tarefaAtualizada) render();
         }
 
         item.replaceChild(title, editor);

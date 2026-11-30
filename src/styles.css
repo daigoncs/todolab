@@ -396,6 +396,16 @@ select {
     width: min(100% - 24px, 1100px);
     padding-top: 44px;
   }
+  .dashboard {
+    padding: 16px;
+  }
+  .dashboard__header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .dashboard-content {
+    grid-template-columns: 1fr;
+  }
   .composer {
     grid-template-columns: 1fr;
   }
@@ -424,5 +434,146 @@ select {
   }
   .build-mark {
     display: none;
+  }
+}
+/* Dashboard de Projetos */
+.dashboard {
+  margin: 24px 0;
+  padding: 24px;
+  border: 1px solid var(--line);
+  background: rgb(25 28 25 / 88%);
+  box-shadow: 18px 18px 0 #090a09;
+}
+
+.dashboard__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.dashboard h2 {
+  margin: 0;
+  font-family: "Bodoni MT", Didot, Georgia, serif;
+  font-size: 2rem;
+}
+
+.dashboard__updated {
+  color: var(--muted);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+}
+
+.dashboard-content {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+
+.dashboard-card {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--line);
+  background: #0f110f;
+}
+
+.dashboard-card h3 {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dashboard-card strong {
+  display: block;
+  color: var(--acid);
+  font-family: "Bodoni MT", Didot, Georgia, serif;
+  font-size: clamp(2rem, 6vw, 3.2rem);
+  line-height: 1;
+}
+
+.dashboard-card p {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-card progress {
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin: 12px 0 8px;
+  accent-color: var(--acid);
+}
+
+.dashboard-card progress::-webkit-progress-bar {
+  background: var(--line);
+}
+
+.dashboard-card progress::-webkit-progress-value {
+  background: var(--acid);
+}
+/* Organização das seções existentes */
+.sprint-management,
+.task-distribution,
+.github-integration {
+  margin-top: 32px;
+  padding: 24px;
+  border: 1px solid #30363d;
+  border-radius: 14px;
+}
+
+.sprint-management h2,
+.task-distribution h2,
+.github-integration h2 {
+  margin-bottom: 20px;
+}
+
+.sprint-form,
+.task-distribution form,
+.github-integration form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.sprint-form label,
+.task-distribution label,
+.github-integration label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sprint-form input,
+.task-distribution input,
+.github-integration input {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.sprint-management button,
+.task-distribution button,
+.github-integration button {
+  margin: 6px 8px 6px 0;
+}
+
+@media (max-width: 600px) {
+  .sprint-management,
+  .task-distribution,
+  .github-integration {
+    padding: 16px;
+  }
+
+  .sprint-form,
+  .task-distribution form,
+  .github-integration form {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
