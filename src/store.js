@@ -82,6 +82,128 @@ function executarAlteracao(store, alterar) {
   }
 }
 
+export class ProvedorIA {
+  constructor(opcoes = {}) {
+    if (
+      opcoes &&
+      typeof opcoes === "object" &&
+      typeof opcoes.listar === "function"
+    ) {
+      this.store = opcoes;
+      this.apiKey = "";
+      this.url = "";
+      this.fetch = null;
+      this.timeoutMs = 10000;
+      return;
+    }
+
+    const ambiente = opcoes.ambiente ?? globalThis.process?.env;
+    this.apiKey =
+      typeof ambiente?.TODOLAB_AI_API_KEY === "string"
+        ? ambiente.TODOLAB_AI_API_KEY.trim()
+        : "";
+    this.url =
+      typeof opcoes.url === "string" && opcoes.url.trim()
+        ? opcoes.url.trim()
+        : "https://api.openai.com/v1/chat/completions";
+    this.fetch = opcoes.fetch ?? globalThis.fetch;
+    this.timeoutMs =
+      Number.isInteger(opcoes.timeoutMs) && opcoes.timeoutMs > 0
+        ? opcoes.timeoutMs
+        : 10000;
+  }
+
+  async solicitar(pergunta) {
+    if (typeof pergunta !== "string" || !pergunta.trim()) {
+      throw new RangeError(
+        "A solicitação para o provedor de IA não pode estar vazia.",
+      );
+    }
+    if (!this.apiKey) {
+      throw new Error("Chave da API de IA não configurada no ambiente.");
+    }
+    if (typeof this.fetch !== "function") {
+      throw new Error("O provedor de IA não está disponível neste ambiente.");
+    }
+
+    const controlador =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    let temporizador = null;
+
+    try {
+      if (controlador) {
+        temporizador = setTimeout(() => controlador.abort(), this.timeoutMs);
+      }
+
+      const resposta = await this.fetch(this.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          messages: [{ role: "user", content: pergunta.trim() }],
+        }),
+        ...(controlador ? { signal: controlador.signal } : {}),
+      });
+
+      if (!resposta || typeof resposta.ok !== "boolean") {
+        throw new Error("Resposta inválida do provedor de IA.");
+      }
+      if (!resposta.ok) {
+        throw new Error(
+          `O provedor de IA recusou a requisição (${resposta.status ?? "erro"}).`,
+        );
+      }
+
+      const dados = await resposta.json();
+      const texto = dados?.choices?.[0]?.message?.content;
+      if (typeof texto !== "string" || !texto.trim()) {
+        throw new Error("O provedor de IA retornou uma resposta vazia.");
+      }
+      return texto.trim();
+    } catch (erro) {
+      if (erro?.name === "AbortError") {
+        throw new Error(
+          "Tempo limite excedido na comunicação com o provedor de IA.",
+        );
+      }
+      if (erro instanceof RangeError) throw erro;
+      throw new Error(
+        erro instanceof Error
+          ? `Falha na comunicação com o provedor de IA: ${erro.message}`
+          : "Falha na comunicação com o provedor de IA.",
+      );
+    } finally {
+      if (temporizador !== null) clearTimeout(temporizador);
+    }
+  }
+
+  resumirTarefa(tarefaId, resumo, autor = "usuario", origem = "usuario") {
+    if (!this.store) return null;
+    if (
+      typeof tarefaId !== "string" ||
+      tarefaId.length === 0 ||
+      typeof resumo !== "string" ||
+      !resumo.trim()
+    )
+      return null;
+    const tarefa = this.store.tarefas.find((item) => item.id === tarefaId);
+    if (!tarefa) return null;
+    return this.store.registrarEvento(
+      tarefaId,
+      "resumir",
+      { resumo: resumo.trim() },
+      {
+        autor:
+          typeof autor === "string" && autor.trim() ? autor.trim() : "usuario",
+        origem: origem === "ia" ? "ia" : "usuario",
+      },
+    );
+  }
+}
+    
 export class IntegradorIA {
   constructor(store) {
     if (
