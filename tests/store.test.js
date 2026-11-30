@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TodoStore } from "../src/store.js";
+import { ProvedorIA, TodoStore } from "../src/store.js";
 
 export function testarAdicionarTarefa() {
   const dados = new Map();
@@ -966,4 +966,142 @@ export function testarAuditoriaDeAlteracoes() {
 test(
   "auditoria registra CRUD, origem IA, histórico íntegro e casos de borda",
   testarAuditoriaDeAlteracoes,
+);
+
+export function testarServicoIA() {
+  const dados = new Map();
+  const armazenamento = {
+    getItem(chave) {
+      return dados.get(chave) ?? null;
+    },
+    setItem(chave, valor) {
+      dados.set(chave, valor);
+    },
+  };
+  const store = new TodoStore(armazenamento);
+  const provedorIA = new ProvedorIA(store);
+
+  const tarefa = store.adicionar("Tarefa inicial");
+  store.atualizarStatus(tarefa.id, "em-progresso");
+
+  provedorIA.resumirTarefa(tarefa.id, "resumo 1");
+  let historico = store.listarHistorico(tarefa.id);
+  assert.equal(historico.length, 3);
+  assert.equal(historico[2].operacao, "resumir");
+  assert.equal(historico[2].detalhes.resumo, "resumo 1");
+
+  provedorIA.resumirTarefa(tarefa.id, "resumo 2");
+  historico = store.listarHistorico(tarefa.id);
+  assert.equal(historico.length, 4);
+  assert.equal(historico[3].operacao, "resumir");
+  assert.equal(historico[3].detalhes.resumo, "resumo 2");
+
+  provedorIA.resumirTarefa(tarefa.id, "");
+  historico = store.listarHistorico(tarefa.id);
+  assert.equal(historico.length, 4, "não deve gravar resumo vazio");
+
+  provedorIA.resumirTarefa("id-inexistente", "teste");
+  historico = store.listarHistorico(tarefa.id);
+  assert.equal(historico.length, 4, "id inexistente não deve afetar histórico");
+
+  provedorIA.resumirTarefa(tarefa.id, "resumo 3", "usuario-teste", "ia");
+  historico = store.listarHistorico(tarefa.id);
+  assert.equal(historico.length, 5);
+  assert.equal(historico[4].operacao, "resumir");
+  assert.equal(historico[4].autor, "usuario-teste");
+  assert.equal(historico[4].origem, "ia");
+  assert.equal(historico[4].detalhes.resumo, "resumo 3");
+}
+
+test(
+  "serviço de IA registra resumos com autor e origem configuráveis",
+  testarServicoIA,
+);
+
+export async function testarIntegracaoComProvedorIA() {
+  const ambiente = { TODOLAB_AI_API_KEY: " chave-secreta-mock " };
+  const provedorSucesso = new ProvedorIA({
+    ambiente,
+    url: "https://provedor.mock/resposta",
+    fetch: async (url, opcoes) => {
+      assert.equal(url, "https://provedor.mock/resposta");
+      assert.equal(opcoes.headers.Authorization, "Bearer chave-secreta-mock");
+      assert.equal(opcoes.headers["Content-Type"], "application/json");
+      assert.match(opcoes.body, /Preparar revisão/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            { message: { content: "  Resposta válida do provedor  " } },
+          ],
+        }),
+      };
+    },
+  });
+  assert.equal(
+    await provedorSucesso.solicitar("  Preparar revisão  "),
+    "Resposta válida do provedor",
+  );
+
+  for (const entrada of ["", "   ", "\t\n", null, 42]) {
+    await assert.rejects(
+      provedorSucesso.solicitar(entrada),
+      RangeError,
+      `deve rejeitar entrada vazia ou inválida: ${JSON.stringify(entrada)}`,
+    );
+  }
+
+  const provedorSemChave = new ProvedorIA({
+    ambiente: {},
+    fetch: async () => ({ ok: true, json: async () => ({ choices: [] }) }),
+  });
+  await assert.rejects(
+    provedorSemChave.solicitar("Pergunta"),
+    /Chave da API de IA não configurada no ambiente/,
+  );
+
+  const provedorErro = new ProvedorIA({
+    ambiente,
+    fetch: async () => ({ ok: false, status: 503 }),
+  });
+  await assert.rejects(
+    provedorErro.solicitar("Pergunta"),
+    /recusou a requisição \(503\)/,
+  );
+
+  const provedorTimeout = new ProvedorIA({
+    ambiente,
+    timeoutMs: 10,
+    fetch: async (_url, opcoes) =>
+      await new Promise((_resolver, rejeitar) => {
+        opcoes.signal.addEventListener("abort", () => {
+          const erro = new Error("Cancelado");
+          erro.name = "AbortError";
+          rejeitar(erro);
+        });
+      }),
+  });
+  await assert.rejects(
+    provedorTimeout.solicitar("Pergunta"),
+    /Tempo limite excedido na comunicação com o provedor de IA/,
+  );
+
+  const provedorRespostaVazia = new ProvedorIA({
+    ambiente,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: "   " } }] }),
+    }),
+  });
+  await assert.rejects(
+    provedorRespostaVazia.solicitar("Pergunta"),
+    /resposta vazia/,
+  );
+}
+
+test(
+  "integração de IA usa mock, chave segura, timeout e tratamento de erros",
+  testarIntegracaoComProvedorIA,
 );
