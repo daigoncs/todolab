@@ -1,6 +1,8 @@
-import { TodoStore } from "./store.js";
+import { PlanejadorSprintIA, TodoStore } from "./store.js";
 
 const store = new TodoStore();
+const planejadorSprints = new PlanejadorSprintIA(store);
+const planejamentoAtualPorSprint = new Map();
 const form = document.querySelector("#todo-form");
 const input = document.querySelector("#todo-input");
 const priorityInput = document.querySelector("#todo-priority");
@@ -164,6 +166,115 @@ function renderSprints() {
         renderSprints();
       });
       artigo.append(vinculoForm);
+
+      const planejamentoForm = document.createElement("form");
+      planejamentoForm.setAttribute(
+        "aria-label",
+        `Planejar ${sprint.nome}`,
+      );
+      const capacidadeLabel = document.createElement("label");
+      capacidadeLabel.textContent = "Capacidade da equipe (horas)";
+      const capacidadeInput = document.createElement("input");
+      capacidadeInput.type = "number";
+      capacidadeInput.min = "0.5";
+      capacidadeInput.step = "0.5";
+      capacidadeInput.required = true;
+      capacidadeInput.value = "40";
+      capacidadeLabel.append(capacidadeInput);
+      const analisarBacklog = document.createElement("button");
+      analisarBacklog.type = "submit";
+      analisarBacklog.textContent = "Analisar backlog";
+      planejamentoForm.append(capacidadeLabel, analisarBacklog);
+      planejamentoForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        try {
+          const planejamento = await planejadorSprints.analisarSprint(
+            sprint.id,
+            Number(capacidadeInput.value),
+          );
+          planejamentoAtualPorSprint.set(sprint.id, planejamento.id);
+          sprintFeedback.textContent = planejamento.resumo;
+          renderSprints();
+        } catch (erro) {
+          sprintFeedback.textContent =
+            erro instanceof Error
+              ? erro.message
+              : "Não foi possível analisar o backlog.";
+        }
+      });
+      artigo.append(planejamentoForm);
+
+      const planejamentoId = planejamentoAtualPorSprint.get(sprint.id);
+      const planejamento = planejamentoId
+        ? planejadorSprints.obterPlanejamento(planejamentoId)
+        : null;
+      if (planejamento) {
+        const resultadoPlanejamento = document.createElement("section");
+        resultadoPlanejamento.setAttribute(
+          "aria-label",
+          "Recomendações do planejamento",
+        );
+        const resumoPlanejamento = document.createElement("p");
+        resumoPlanejamento.textContent = planejamento.resumo;
+        const estadoPlanejamento = document.createElement("p");
+        estadoPlanejamento.textContent = `Estado da sugestão: ${planejamento.status}`;
+        resultadoPlanejamento.append(resumoPlanejamento, estadoPlanejamento);
+        if (planejamento.sobrecarga) {
+          const alerta = document.createElement("p");
+          alerta.setAttribute("role", "alert");
+          alerta.textContent =
+            "Sobrecarga possível: a estimativa das tarefas atuais ultrapassa a capacidade.";
+          resultadoPlanejamento.append(alerta);
+        }
+
+        const sugestoes = document.createElement("ul");
+        for (const sugestao of planejamento.tarefasSugeridas) {
+          const item = document.createElement("li");
+          item.textContent = `${sugestao.titulo} — ${sugestao.estimativaHoras}h (estimativa): ${sugestao.justificativa}`;
+          sugestoes.append(item);
+        }
+        resultadoPlanejamento.append(sugestoes);
+        if (planejamento.tarefasNaoSugeridas.length > 0) {
+          const naoSugeridas = document.createElement("ul");
+          for (const sugestao of planejamento.tarefasNaoSugeridas) {
+            const item = document.createElement("li");
+            item.textContent = `${sugestao.titulo}: ${sugestao.justificativa}`;
+            naoSugeridas.append(item);
+          }
+          resultadoPlanejamento.append(naoSugeridas);
+        }
+
+        if (planejamento.status === "pendente") {
+          resultadoPlanejamento.append(
+            criarBotaoSprint("Aprovar sugestões", () => {
+              try {
+                planejadorSprints.aprovarPlanejamento(planejamento.id);
+                sprintFeedback.textContent =
+                  "Sugestões aprovadas e tarefas adicionadas à Sprint.";
+                renderSprints();
+              } catch (erro) {
+                sprintFeedback.textContent =
+                  erro instanceof Error
+                    ? erro.message
+                    : "Não foi possível aprovar as sugestões.";
+              }
+            }),
+            criarBotaoSprint("Rejeitar sugestões", () => {
+              try {
+                planejadorSprints.rejeitarPlanejamento(planejamento.id);
+                sprintFeedback.textContent = "Sugestões rejeitadas.";
+                renderSprints();
+              } catch (erro) {
+                sprintFeedback.textContent =
+                  erro instanceof Error
+                    ? erro.message
+                    : "Não foi possível rejeitar as sugestões.";
+              }
+            }),
+          );
+        }
+        artigo.append(resultadoPlanejamento);
+      }
     }
 
     const grupos = store.agruparTarefasPorStatus(sprint.id);
