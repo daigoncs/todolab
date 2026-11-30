@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProvedorIA, TodoStore, IntegradorIA } from "../src/store.js";
+import { AssistenteIA, TodoStore, IntegradorIA, ProvedorIA } from "../src/store.js";
 
 export function testarAdicionarTarefa() {
   const dados = new Map();
@@ -968,6 +968,110 @@ test(
   testarAuditoriaDeAlteracoes,
 );
 
+export async function testarAssistenteIA() {
+  const provedorCompleto = {
+    async solicitar(pergunta) {
+      assert.match(pergunta, /Solicitação: Criar uma tarefa alta/);
+      return JSON.stringify({
+        intencao: "criar_tarefa",
+        titulo: "Revisar requisitos",
+        descricao: "Validar critérios com o time",
+        prazo: "2026-12-10",
+        prioridade: "alta",
+        dadosAusentes: [],
+        ambiguidades: [],
+      });
+    },
+  };
+  const assistente = new AssistenteIA(provedorCompleto);
+  const interpretacao = await assistente.interpretar(
+    "Criar uma tarefa alta para revisar requisitos até 2026-12-10",
+  );
+  assert.deepEqual(interpretacao, {
+    intencao: "criar_tarefa",
+    titulo: "Revisar requisitos",
+    descricao: "Validar critérios com o time",
+    prazo: "2026-12-10",
+    prioridade: "alta",
+    dadosAusentes: [],
+    ambiguidades: [],
+  });
+
+  const provedorAusente = {
+    async solicitar() {
+      return JSON.stringify({
+        intencao: "desconhecida",
+        titulo: null,
+        descricao: null,
+        prazo: null,
+        prioridade: null,
+        dadosAusentes: ["título", "prazo"],
+        ambiguidades: ["a atividade não foi especificada"],
+      });
+    },
+  };
+  const resultadoAusente = await new AssistenteIA(provedorAusente).interpretar(
+    "Preciso organizar algo",
+  );
+  assert.equal(resultadoAusente.intencao, "desconhecida");
+  assert.equal(resultadoAusente.titulo, null);
+  assert.deepEqual(resultadoAusente.dadosAusentes, ["título", "prazo"]);
+  assert.deepEqual(resultadoAusente.ambiguidades, [
+    "a atividade não foi especificada",
+  ]);
+
+  for (const entrada of ["", "   ", "\t\n", null, 42]) {
+    await assert.rejects(
+      assistente.interpretar(entrada),
+      RangeError,
+      `deve rejeitar entrada inválida: ${JSON.stringify(entrada)}`,
+    );
+  }
+
+  for (const resposta of [
+    "texto sem JSON",
+    JSON.stringify({ intencao: "inventar" }),
+    JSON.stringify({
+      intencao: "criar_tarefa",
+      titulo: "Tarefa",
+      descricao: null,
+      prazo: "2026-99-99",
+      prioridade: "alta",
+      dadosAusentes: [],
+      ambiguidades: [],
+    }),
+    JSON.stringify({
+      intencao: "criar_tarefa",
+      titulo: "Tarefa",
+      descricao: null,
+      prazo: null,
+      prioridade: "urgente",
+      dadosAusentes: [],
+      ambiguidades: [],
+    }),
+  ]) {
+    const provedorInvalido = {
+      async solicitar() {
+        return resposta;
+      },
+    };
+    await assert.rejects(
+      new AssistenteIA(provedorInvalido).interpretar("Criar uma tarefa"),
+      /Resposta incompatível|Resposta inválida|Erro de comunicação/,
+          );
+  }
+
+  assert.throws(
+    () => new AssistenteIA({}),
+    /provedor de IA válido é obrigatório/,
+  );
+}
+
+test(
+  "assistente interpreta solicitações e rejeita respostas inválidas",
+  testarAssistenteIA,
+);
+export function testarIntegracaoAssistenteGerenciamento() {
 export function testarServicoIA() {
   const dados = new Map();
   const armazenamento = {

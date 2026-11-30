@@ -178,9 +178,8 @@ export class ProvedorIA {
     } finally {
       if (temporizador !== null) clearTimeout(temporizador);
     }
-  }
-
-  resumirTarefa(tarefaId, resumo, autor = "usuario", origem = "usuario") {
+ 
+    resumirTarefa(tarefaId, resumo, autor = "usuario", origem = "usuario") {
     if (!this.store) return null;
     if (
       typeof tarefaId !== "string" ||
@@ -201,9 +200,120 @@ export class ProvedorIA {
         origem: origem === "ia" ? "ia" : "usuario",
       },
     );
+  
+    }
+}
+
+export class AssistenteIA {
+  constructor(provedor) {
+    if (!provedor || typeof provedor.solicitar !== "function") {
+      throw new TypeError("Um provedor de IA válido é obrigatório.");
+    }
+    this.provedor = provedor;
+  }
+
+  static criarPrompt(solicitacao) {
+    return [
+      "Analise a solicitação e responda exclusivamente com JSON válido.",
+      "Use exatamente estas propriedades: intencao, titulo, descricao, prazo, prioridade, dadosAusentes, ambiguidades.",
+      "intencao deve ser criar_tarefa, editar_tarefa, listar_tarefas, atualizar_status ou desconhecida.",
+      "prioridade deve ser baixa, media, alta ou null.",
+      "prazo deve ser uma data YYYY-MM-DD ou null.",
+      "dadosAusentes e ambiguidades devem ser arrays de strings.",
+      "Não invente informações ausentes; use null ou um array vazio quando não houver dados.",
+      `Solicitação: ${solicitacao}`,
+    ].join("\n");
+  }
+
+  async interpretar(solicitacao) {
+    if (typeof solicitacao !== "string" || !solicitacao.trim()) {
+      throw new RangeError(
+        "A solicitação em linguagem natural não pode estar vazia.",
+      );
+    }
+
+    const resposta = await this.provedor.solicitar(
+      AssistenteIA.criarPrompt(solicitacao.trim()),
+    );
+    if (typeof resposta !== "string") {
+      throw new Error("Resposta inválida do assistente de IA.");
+    }
+
+    let objeto;
+    try {
+      objeto = JSON.parse(resposta);
+    } catch {
+      throw new Error(
+        "Resposta incompatível com o formato estruturado esperado.",
+      );
+    }
+    return this.validarInterpretacao(objeto);
+  }
+
+  validarInterpretacao(objeto) {
+    if (!objeto || typeof objeto !== "object" || Array.isArray(objeto)) {
+      throw new Error(
+        "Resposta incompatível com o formato estruturado esperado.",
+      );
+    }
+
+    const intencoes = [
+      "criar_tarefa",
+      "editar_tarefa",
+      "listar_tarefas",
+      "atualizar_status",
+      "desconhecida",
+    ];
+    if (!intencoes.includes(objeto.intencao)) {
+      throw new Error("Resposta incompatível: intenção inválida.");
+    }
+
+    const textoOuNulo = (valor) => {
+      if (valor === null) return null;
+      if (typeof valor !== "string" || !valor.trim()) return null;
+      return valor.trim();
+    };
+
+    const prioridade =
+      typeof objeto.prioridade === "string"
+        ? objeto.prioridade.trim().toLowerCase()
+        : null;
+    if (
+      prioridade !== null &&
+      !["baixa", "media", "alta"].includes(prioridade)
+    ) {
+      throw new Error("Resposta incompatível: prioridade inválida.");
+    }
+
+    const prazo = textoOuNulo(objeto.prazo);
+    if (prazo !== null && normalizarPrazo(prazo) === null) {
+      throw new Error("Resposta incompatível: prazo inválido.");
+    }
+    if (
+      !Array.isArray(objeto.dadosAusentes) ||
+      !Array.isArray(objeto.ambiguidades)
+    ) {
+      throw new Error(
+        "Resposta incompatível: dados ausentes ou ambiguidades inválidos.",
+      );
+    }
+
+    const normalizarLista = (lista) =>
+      lista
+        .filter((item) => typeof item === "string" && item.trim())
+        .map((item) => item.trim());
+
+    return {
+      intencao: objeto.intencao,
+      titulo: textoOuNulo(objeto.titulo),
+      descricao: textoOuNulo(objeto.descricao),
+      prazo,
+      prioridade,
+      dadosAusentes: normalizarLista(objeto.dadosAusentes),
+      ambiguidades: normalizarLista(objeto.ambiguidades),
+    };
   }
 }
-    
 export class IntegradorIA {
   constructor(store) {
     if (
