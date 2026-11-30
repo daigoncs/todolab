@@ -20,6 +20,184 @@ function obterFiltroDaRota() {
 
 let filtroAtual = obterFiltroDaRota();
 
+const sprintSection = document.createElement("section");
+sprintSection.className = "sprint-management";
+const sprintHeading = document.createElement("h2");
+sprintHeading.textContent = "Sprints";
+sprintSection.append(sprintHeading);
+
+const sprintForm = document.createElement("form");
+sprintForm.className = "sprint-form";
+sprintForm.setAttribute("aria-label", "Criar Sprint");
+
+function criarCampoSprint(rotulo, nome, tipo) {
+  const label = document.createElement("label");
+  label.textContent = rotulo;
+  const campo = document.createElement("input");
+  campo.name = nome;
+  campo.type = tipo;
+  campo.required = true;
+  label.append(campo);
+  sprintForm.append(label);
+  return campo;
+}
+
+const sprintNomeInput = criarCampoSprint("Nome", "nome", "text");
+const sprintObjetivoInput = criarCampoSprint("Objetivo", "objetivo", "text");
+const sprintInicioInput = criarCampoSprint("Início", "dataInicio", "date");
+const sprintFimInput = criarCampoSprint("Término", "dataFim", "date");
+const sprintSubmit = document.createElement("button");
+sprintSubmit.type = "submit";
+sprintSubmit.textContent = "Criar Sprint";
+sprintForm.append(sprintSubmit);
+
+const sprintFeedback = document.createElement("p");
+sprintFeedback.setAttribute("role", "status");
+const sprintList = document.createElement("div");
+sprintList.className = "sprint-list";
+sprintSection.append(sprintForm, sprintFeedback, sprintList);
+form.after(sprintSection);
+
+function criarBotaoSprint(rotulo, aoClicar) {
+  const botao = document.createElement("button");
+  botao.type = "button";
+  botao.textContent = rotulo;
+  botao.addEventListener("click", aoClicar);
+  return botao;
+}
+
+function renderSprints() {
+  sprintList.replaceChildren();
+  for (const sprint of store.listarSprints()) {
+    const artigo = document.createElement("article");
+    artigo.className = "sprint";
+    const titulo = document.createElement("h3");
+    titulo.textContent = sprint.nome;
+    const objetivo = document.createElement("p");
+    objetivo.textContent = sprint.objetivo;
+    const periodo = document.createElement("p");
+    periodo.textContent = `${sprint.dataInicio} a ${sprint.dataFim} — ${sprint.status}`;
+    artigo.append(titulo, objetivo, periodo);
+
+    const progresso = store.calcularProgressoSprint(sprint.id);
+    const barraProgresso = document.createElement("progress");
+    barraProgresso.max = 100;
+    barraProgresso.value = progresso.percentual;
+    barraProgresso.setAttribute(
+      "aria-label",
+      `Progresso da Sprint ${sprint.nome}`,
+    );
+    const resumoProgresso = document.createElement("p");
+    resumoProgresso.textContent = `${progresso.concluidas} de ${progresso.total} tarefas concluídas (${progresso.percentual}%)`;
+    artigo.append(barraProgresso, resumoProgresso);
+
+    if (sprint.status === "ativa") {
+      artigo.append(
+        criarBotaoSprint("Editar Sprint", () => {
+          const edicao = document.createElement("form");
+          const campos = {};
+          for (const [nome, rotulo, tipo, valor] of [
+            ["nome", "Nome", "text", sprint.nome],
+            ["objetivo", "Objetivo", "text", sprint.objetivo],
+            ["dataInicio", "Início", "date", sprint.dataInicio],
+            ["dataFim", "Término", "date", sprint.dataFim],
+          ]) {
+            const label = document.createElement("label");
+            label.textContent = rotulo;
+            const campo = document.createElement("input");
+            campo.name = nome;
+            campo.type = tipo;
+            campo.required = true;
+            campo.value = valor;
+            label.append(campo);
+            edicao.append(label);
+            campos[nome] = campo;
+          }
+          const salvarEdicao = document.createElement("button");
+          salvarEdicao.type = "submit";
+          salvarEdicao.textContent = "Salvar";
+          edicao.append(salvarEdicao);
+          edicao.addEventListener("submit", (event) => {
+            event.preventDefault();
+            const atualizada = store.editarSprint(sprint.id, {
+              nome: campos.nome.value,
+              objetivo: campos.objetivo.value,
+              dataInicio: campos.dataInicio.value,
+              dataFim: campos.dataFim.value,
+            });
+            sprintFeedback.textContent = atualizada
+              ? "Sprint atualizada."
+              : "Informe nome, objetivo e um período válido.";
+            renderSprints();
+          });
+          artigo.append(edicao);
+        }),
+        criarBotaoSprint("Encerrar Sprint", () => {
+          store.encerrarSprint(sprint.id);
+          sprintFeedback.textContent = `Sprint "${sprint.nome}" encerrada e preservada no histórico.`;
+          renderSprints();
+        }),
+      );
+
+      const vinculoForm = document.createElement("form");
+      vinculoForm.setAttribute("aria-label", `Adicionar tarefa à ${sprint.nome}`);
+      const tarefaSelect = document.createElement("select");
+      tarefaSelect.required = true;
+      const instrucao = document.createElement("option");
+      instrucao.value = "";
+      instrucao.textContent = "Selecionar tarefa";
+      tarefaSelect.append(instrucao);
+      for (const tarefa of store.listar()) {
+        if (sprint.tarefaIds.includes(tarefa.id)) continue;
+        const opcao = document.createElement("option");
+        opcao.value = tarefa.id;
+        opcao.textContent = tarefa.titulo;
+        tarefaSelect.append(opcao);
+      }
+      const vincular = document.createElement("button");
+      vincular.type = "submit";
+      vincular.textContent = "Adicionar tarefa";
+      vinculoForm.append(tarefaSelect, vincular);
+      vinculoForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        store.adicionarTarefaASprint(sprint.id, tarefaSelect.value);
+        renderSprints();
+      });
+      artigo.append(vinculoForm);
+    }
+
+    const grupos = store.agruparTarefasPorStatus(sprint.id);
+    const nomesStatus = {
+      novo: "Novo",
+      "em-progresso": "Em progresso",
+      "em-revisao": "Em revisão",
+      concluido: "Concluído",
+    };
+    for (const [status, tarefas] of Object.entries(grupos)) {
+      const grupo = document.createElement("section");
+      const subtitulo = document.createElement("h4");
+      subtitulo.textContent = `${nomesStatus[status]} (${tarefas.length})`;
+      const itens = document.createElement("ul");
+      for (const tarefa of tarefas) {
+        const item = document.createElement("li");
+        item.textContent = tarefa.titulo;
+        if (sprint.status === "ativa" && sprint.tarefaIds.includes(tarefa.id)) {
+          item.append(
+            criarBotaoSprint("Remover da Sprint", () => {
+              store.removerTarefaDaSprint(sprint.id, tarefa.id);
+              renderSprints();
+            }),
+          );
+        }
+        itens.append(item);
+      }
+      grupo.append(subtitulo, itens);
+      artigo.append(grupo);
+    }
+    sprintList.append(artigo);
+  }
+}
+
 function render() {
   const todasAsTarefas = store.listar();
   const tarefas = store.filtrar(filtroAtual);
@@ -139,6 +317,8 @@ function render() {
     item.append(checkbox, title, meta, remove);
     list.append(item);
   }
+
+  renderSprints();
 }
 
 toggleAll.addEventListener("change", () => {
@@ -187,6 +367,25 @@ form.addEventListener("submit", (event) => {
     formFeedback.classList.add("form-feedback--error");
     input.focus();
   }
+});
+
+sprintForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const sprint = store.criarSprint(
+    sprintNomeInput.value,
+    sprintObjetivoInput.value,
+    sprintInicioInput.value,
+    sprintFimInput.value,
+  );
+  if (!sprint) {
+    sprintFeedback.textContent =
+      "Informe nome, objetivo e um período válido (término igual ou posterior ao início).";
+    return;
+  }
+
+  sprintFeedback.textContent = `Sprint "${sprint.nome}" criada.`;
+  sprintForm.reset();
+  renderSprints();
 });
 
 render();
