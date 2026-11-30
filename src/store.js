@@ -84,6 +84,19 @@ function executarAlteracao(store, alterar) {
 
 export class ProvedorIA {
   constructor(opcoes = {}) {
+    if (
+      opcoes &&
+      typeof opcoes === "object" &&
+      typeof opcoes.listar === "function"
+    ) {
+      this.store = opcoes;
+      this.apiKey = "";
+      this.url = "";
+      this.fetch = null;
+      this.timeoutMs = 10000;
+      return;
+    }
+
     const ambiente = opcoes.ambiente ?? globalThis.process?.env;
     this.apiKey =
       typeof ambiente?.TODOLAB_AI_API_KEY === "string"
@@ -106,8 +119,9 @@ export class ProvedorIA {
         "A solicitação para o provedor de IA não pode estar vazia.",
       );
     }
-    if (!this.apiKey)
+    if (!this.apiKey) {
       throw new Error("Chave da API de IA não configurada no ambiente.");
+    }
     if (typeof this.fetch !== "function") {
       throw new Error("O provedor de IA não está disponível neste ambiente.");
     }
@@ -115,9 +129,12 @@ export class ProvedorIA {
     const controlador =
       typeof AbortController !== "undefined" ? new AbortController() : null;
     let temporizador = null;
+
     try {
-      if (controlador)
+      if (controlador) {
         temporizador = setTimeout(() => controlador.abort(), this.timeoutMs);
+      }
+
       const resposta = await this.fetch(this.url, {
         method: "POST",
         headers: {
@@ -130,6 +147,7 @@ export class ProvedorIA {
         }),
         ...(controlador ? { signal: controlador.signal } : {}),
       });
+
       if (!resposta || typeof resposta.ok !== "boolean") {
         throw new Error("Resposta inválida do provedor de IA.");
       }
@@ -138,6 +156,7 @@ export class ProvedorIA {
           `O provedor de IA recusou a requisição (${resposta.status ?? "erro"}).`,
         );
       }
+
       const dados = await resposta.json();
       const texto = dados?.choices?.[0]?.message?.content;
       if (typeof texto !== "string" || !texto.trim()) {
@@ -159,7 +178,30 @@ export class ProvedorIA {
     } finally {
       if (temporizador !== null) clearTimeout(temporizador);
     }
-  }
+ 
+    resumirTarefa(tarefaId, resumo, autor = "usuario", origem = "usuario") {
+    if (!this.store) return null;
+    if (
+      typeof tarefaId !== "string" ||
+      tarefaId.length === 0 ||
+      typeof resumo !== "string" ||
+      !resumo.trim()
+    )
+      return null;
+    const tarefa = this.store.tarefas.find((item) => item.id === tarefaId);
+    if (!tarefa) return null;
+    return this.store.registrarEvento(
+      tarefaId,
+      "resumir",
+      { resumo: resumo.trim() },
+      {
+        autor:
+          typeof autor === "string" && autor.trim() ? autor.trim() : "usuario",
+        origem: origem === "ia" ? "ia" : "usuario",
+      },
+    );
+  
+    }
 }
 
 export class AssistenteIA {
