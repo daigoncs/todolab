@@ -2112,8 +2112,21 @@ export class TodoStore {
   }
 
   estaBloqueada(tarefaOuId) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.tarefas.find((item) => item.id === tarefaOuId)
+        : tarefaOuId;
+    if (
+      !tarefa ||
+      tarefa.concluida === true ||
+      tarefa.status === "concluido"
+    ) {
+      return false;
+    }
     return this.listarBloqueadoras(tarefaOuId).some(
-      (tarefa) => !tarefa.concluida,
+      (bloqueadora) =>
+        bloqueadora.concluida !== true &&
+        bloqueadora.status !== "concluido",
     );
   }
 
@@ -2712,6 +2725,67 @@ export class GerenciadorDependencias {
       throw new TypeError("Um TodoStore válido é obrigatório.");
     }
     this.store = store;
+  }
+
+  sugerir(bloqueadaId, bloqueadoraId) {
+    if (
+      typeof bloqueadaId !== "string" ||
+      !bloqueadaId.trim() ||
+      typeof bloqueadoraId !== "string" ||
+      !bloqueadoraId.trim()
+    ) {
+      throw new RangeError("Informe duas tarefas válidas.");
+    }
+
+    const bloqueada = this.store.listar().find(
+      (tarefa) => tarefa.id === bloqueadaId,
+    );
+    const bloqueadora = this.store.listar().find(
+      (tarefa) => tarefa.id === bloqueadoraId,
+    );
+    if (!bloqueada || !bloqueadora) {
+      throw new RangeError("Uma das tarefas não existe.");
+    }
+    if (bloqueada.id === bloqueadora.id) {
+      throw new RangeError("Uma tarefa não pode depender de si mesma.");
+    }
+
+    return {
+      tipo: "dependencia",
+      bloqueadaId: bloqueada.id,
+      bloqueadoraId: bloqueadora.id,
+      status: "pendente",
+    };
+  }
+
+  aceitar(sugestao) {
+    if (
+      !sugestao ||
+      typeof sugestao !== "object" ||
+      sugestao.tipo !== "dependencia" ||
+      typeof sugestao.bloqueadaId !== "string" ||
+      !sugestao.bloqueadaId.trim() ||
+      typeof sugestao.bloqueadoraId !== "string" ||
+      !sugestao.bloqueadoraId.trim()
+    ) {
+      throw new RangeError("A sugestão deve relacionar duas tarefas.");
+    }
+
+    const atualizada = this.store.criarDependencia(
+      sugestao.bloqueadaId,
+      sugestao.bloqueadoraId,
+    );
+    if (!atualizada) {
+      throw new RangeError("Não foi possível criar a dependência.");
+    }
+    return { ...sugestao, status: "aceita" };
+  }
+
+  rejeitar(sugestao) {
+    if (!sugestao || typeof sugestao !== "object") {
+      throw new RangeError("Sugestão inválida.");
+    }
+    return { ...sugestao, status: "rejeitada" };
   }
 }
 
