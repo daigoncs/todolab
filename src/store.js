@@ -1,7 +1,28 @@
 const CHAVE = "todolab:tarefas";
 const CHAVE_AUDITORIA = "todolab:auditoria";
+const CHAVE_SPRINTS = "todolab:sprints";
 const STATUS_VALIDOS = ["novo", "em-progresso", "em-revisao", "concluido"];
 const PRIORIDADES_VALIDAS = ["baixa", "media", "média", "alta"];
+
+function normalizarDataSprint(data) {
+  if (typeof data !== "string") return null;
+  const valor = data.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valor)) return null;
+  const [ano, mes, dia] = valor.split("-").map(Number);
+  const dataValidada = new Date(Date.UTC(ano, mes - 1, dia));
+  if (
+    dataValidada.getUTCFullYear() !== ano ||
+    dataValidada.getUTCMonth() !== mes - 1 ||
+    dataValidada.getUTCDate() !== dia
+  ) {
+    return null;
+  }
+  return valor;
+}
+
+function copiarTarefa(tarefa) {
+  return { ...tarefa };
+}
 
 function normalizarPrioridade(prioridade) {
   if (typeof prioridade !== "string") return "média";
@@ -492,10 +513,265 @@ export class TodoStore {
   constructor(armazenamento = globalThis.localStorage) {
     this.armazenamento = armazenamento;
     this.tarefas = this.carregar();
+    this.sprints = this.carregarSprints();
     this.eventosAuditoria = this.carregarAuditoria();
     this.contextoAuditoria = {
       autor: "usuario",
       origem: "usuario",
+    };
+  }
+
+  carregarSprints() {
+    if (!this.armazenamento) return [];
+    try {
+      const bruto = this.armazenamento.getItem(CHAVE_SPRINTS);
+      if (!bruto) return [];
+      const sprints = JSON.parse(bruto);
+      if (!Array.isArray(sprints)) return [];
+      return sprints.every(
+        (sprint) =>
+          sprint &&
+          typeof sprint === "object" &&
+          !Array.isArray(sprint) &&
+          typeof sprint.id === "string" &&
+          sprint.id.length > 0 &&
+          typeof sprint.nome === "string" &&
+          sprint.nome.trim().length > 0 &&
+          typeof sprint.objetivo === "string" &&
+          sprint.objetivo.trim().length > 0 &&
+          normalizarDataSprint(sprint.dataInicio) &&
+          normalizarDataSprint(sprint.dataFim) &&
+          sprint.dataFim >= sprint.dataInicio &&
+          ["ativa", "encerrada"].includes(sprint.status) &&
+          Array.isArray(sprint.tarefaIds) &&
+          Array.isArray(sprint.tarefasHistoricas),
+      )
+        ? sprints.map((sprint) => ({
+            ...sprint,
+            nome: sprint.nome.trim(),
+            objetivo: sprint.objetivo.trim(),
+            tarefaIds: [
+              ...new Set(
+                sprint.tarefaIds.filter((tarefaId) => typeof tarefaId === "string"),
+              ),
+            ],
+            tarefasHistoricas: sprint.tarefasHistoricas
+              .filter(
+                (tarefa) =>
+                  tarefa &&
+                  typeof tarefa === "object" &&
+                  typeof tarefa.id === "string" &&
+                  typeof tarefa.titulo === "string",
+              )
+              .map(copiarTarefa),
+          }))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  salvarSprints() {
+    if (!this.armazenamento) return true;
+    try {
+      this.armazenamento.setItem(
+        CHAVE_SPRINTS,
+        JSON.stringify(this.sprints),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  listarSprints() {
+    return this.sprints.map((sprint) => ({
+      ...sprint,
+      tarefaIds: [...sprint.tarefaIds],
+      tarefasHistoricas: sprint.tarefasHistoricas.map(copiarTarefa),
+    }));
+  }
+
+  criarSprint(nome, objetivo, dataInicio, dataFim) {
+    if (
+      typeof nome !== "string" ||
+      typeof objetivo !== "string" ||
+      !nome.trim() ||
+      !objetivo.trim()
+    ) {
+      return null;
+    }
+    const inicio = normalizarDataSprint(dataInicio);
+    const termino = normalizarDataSprint(dataFim);
+    if (!inicio || !termino || termino < inicio) return null;
+
+    const sprint = {
+      id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+      nome: nome.trim(),
+      objetivo: objetivo.trim(),
+      dataInicio: inicio,
+      dataFim: termino,
+      status: "ativa",
+      criadaEm: new Date().toISOString(),
+      encerradaEm: null,
+      tarefaIds: [],
+      tarefasHistoricas: [],
+    };
+    this.sprints.push(sprint);
+    if (!this.salvarSprints()) {
+      this.sprints.pop();
+      throw new Error("Falha ao salvar Sprint.");
+    }
+    return sprint;
+  }
+
+  editarSprint(id, alteracoes) {
+    const sprint = this.sprints.find((item) => item.id === id);
+    if (
+      !sprint ||
+      sprint.status !== "ativa" ||
+      !alteracoes ||
+      typeof alteracoes !== "object" ||
+      Array.isArray(alteracoes)
+    ) {
+      return null;
+    }
+
+    const nome =
+      typeof alteracoes.nome === "string" ? alteracoes.nome.trim() : sprint.nome;
+    const objetivo =
+      typeof alteracoes.objetivo === "string"
+        ? alteracoes.objetivo.trim()
+        : sprint.objetivo;
+    const dataInicio = normalizarDataSprint(
+      alteracoes.dataInicio ?? sprint.dataInicio,
+    );
+    const dataFim = normalizarDataSprint(alteracoes.dataFim ?? sprint.dataFim);
+    if (!nome || !objetivo || !dataInicio || !dataFim || dataFim < dataInicio) {
+      return null;
+    }
+
+    const anteriores = {
+      nome: sprint.nome,
+      objetivo: sprint.objetivo,
+      dataInicio: sprint.dataInicio,
+      dataFim: sprint.dataFim,
+    };
+    Object.assign(sprint, { nome, objetivo, dataInicio, dataFim });
+    if (!this.salvarSprints()) {
+      Object.assign(sprint, anteriores);
+      throw new Error("Falha ao salvar alterações da Sprint.");
+    }
+    return sprint;
+  }
+
+  encerrarSprint(id) {
+    const sprint = this.sprints.find((item) => item.id === id);
+    if (!sprint || sprint.status !== "ativa") return null;
+
+    const tarefaIdsAnteriores = [...sprint.tarefaIds];
+    const historicoAnterior = sprint.tarefasHistoricas;
+    const statusAnterior = sprint.status;
+    const encerradaEmAnterior = sprint.encerradaEm;
+    sprint.tarefasHistoricas = sprint.tarefaIds
+      .map(
+        (tarefaId) =>
+          this.tarefas.find((tarefa) => tarefa.id === tarefaId) ??
+          sprint.tarefasHistoricas.find((tarefa) => tarefa.id === tarefaId),
+      )
+      .filter(Boolean)
+      .map(copiarTarefa);
+    sprint.tarefaIds = [];
+    sprint.status = "encerrada";
+    sprint.encerradaEm = new Date().toISOString();
+    if (!this.salvarSprints()) {
+      sprint.tarefaIds = tarefaIdsAnteriores;
+      sprint.tarefasHistoricas = historicoAnterior;
+      sprint.status = statusAnterior;
+      sprint.encerradaEm = encerradaEmAnterior;
+      throw new Error("Falha ao encerrar Sprint.");
+    }
+    return sprint;
+  }
+
+  adicionarTarefaASprint(sprintId, tarefaId) {
+    const sprint = this.sprints.find((item) => item.id === sprintId);
+    const tarefa = this.tarefas.find((item) => item.id === tarefaId);
+    if (!sprint || sprint.status !== "ativa" || !tarefa) return null;
+    if (sprint.tarefaIds.includes(tarefaId)) return sprint;
+
+    sprint.tarefaIds.push(tarefaId);
+    sprint.tarefasHistoricas.push(copiarTarefa(tarefa));
+    if (!this.salvarSprints()) {
+      sprint.tarefaIds.pop();
+      sprint.tarefasHistoricas.pop();
+      throw new Error("Falha ao vincular tarefa à Sprint.");
+    }
+    return sprint;
+  }
+
+  removerTarefaDaSprint(sprintId, tarefaId) {
+    const sprint = this.sprints.find((item) => item.id === sprintId);
+    if (!sprint || sprint.status !== "ativa") return null;
+    const indice = sprint.tarefaIds.indexOf(tarefaId);
+    if (indice === -1) return null;
+
+    const [removida] = sprint.tarefaIds.splice(indice, 1);
+    const indiceHistorico = sprint.tarefasHistoricas.findIndex(
+      (tarefa) => tarefa.id === tarefaId,
+    );
+    const [snapshotRemovido] =
+      indiceHistorico === -1
+        ? []
+        : sprint.tarefasHistoricas.splice(indiceHistorico, 1);
+    if (!this.salvarSprints()) {
+      sprint.tarefaIds.splice(indice, 0, removida);
+      if (indiceHistorico !== -1) {
+        sprint.tarefasHistoricas.splice(indiceHistorico, 0, snapshotRemovido);
+      }
+      throw new Error("Falha ao remover tarefa da Sprint.");
+    }
+    return sprint;
+  }
+
+  listarTarefasDaSprint(sprintId) {
+    const sprint = this.sprints.find((item) => item.id === sprintId);
+    if (!sprint) return null;
+    const atuais = sprint.tarefaIds
+      .map(
+        (tarefaId) =>
+          this.tarefas.find((tarefa) => tarefa.id === tarefaId) ??
+          sprint.tarefasHistoricas.find((tarefa) => tarefa.id === tarefaId),
+      )
+      .filter(Boolean)
+      .map(copiarTarefa);
+    return sprint.status === "encerrada"
+      ? sprint.tarefasHistoricas.map(copiarTarefa)
+      : atuais;
+  }
+
+  agruparTarefasPorStatus(sprintId) {
+    const tarefas = this.listarTarefasDaSprint(sprintId);
+    if (!tarefas) return null;
+    return Object.fromEntries(
+      STATUS_VALIDOS.map((status) => [
+        status,
+        tarefas.filter((tarefa) => tarefa.status === status),
+      ]),
+    );
+  }
+
+  calcularProgressoSprint(sprintId) {
+    const tarefas = this.listarTarefasDaSprint(sprintId);
+    if (!tarefas) return null;
+    const concluidas = tarefas.filter(
+      (tarefa) => tarefa.status === "concluido" || tarefa.concluida === true,
+    ).length;
+    return {
+      total: tarefas.length,
+      concluidas,
+      percentual:
+        tarefas.length === 0 ? 0 : Math.round((concluidas / tarefas.length) * 100),
     };
   }
 
