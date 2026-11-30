@@ -1963,6 +1963,228 @@ export class TodoStore {
   }
 }
 
+function normalizarPerguntaProjeto(pergunta) {
+  return pergunta
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function tarefaEstaConcluida(tarefa) {
+  return tarefa.concluida === true || tarefa.status === "concluido";
+}
+
+function descreverTarefas(tarefas) {
+  return tarefas.map((tarefa) => tarefa.titulo).join("; ");
+}
+
+export class AssistenteProjeto {
+  constructor(store) {
+    if (
+      !store ||
+      typeof store.listar !== "function" ||
+      typeof store.listarSprints !== "function" ||
+      typeof store.estaAtrasada !== "function" ||
+      typeof store.analisarRiscoAtraso !== "function" ||
+      typeof store.listarBloqueadoras !== "function" ||
+      typeof store.listarTarefasDaSprint !== "function"
+    ) {
+      throw new TypeError("Um TodoStore válido é obrigatório.");
+    }
+    this.store = store;
+  }
+
+  responder(pergunta, hoje) {
+    if (typeof pergunta !== "string" || !pergunta.trim()) {
+      throw new RangeError("Digite uma pergunta antes de consultar o projeto.");
+    }
+
+    const texto = normalizarPerguntaProjeto(pergunta);
+    const tarefas = this.store.listar();
+    const dataReferencia = normalizarDataAnalise(hoje);
+
+    if (texto.includes("permiss") || texto.includes("autoriz")) {
+      return (
+        "Esta versão não possui autenticação nem controle de permissões por usuário. " +
+        "Não consigo confirmar autorizações individuais; não use o chat para " +
+        "consultar dados que exijam esse controle."
+      );
+    }
+
+    if (texto.includes("atrasad") || texto.includes("vencid")) {
+      const atrasadas = tarefas.filter(
+        (tarefa) =>
+          !tarefaEstaConcluida(tarefa) &&
+          this.store.estaAtrasada(tarefa, dataReferencia),
+      );
+      if (atrasadas.length === 0) {
+        return tarefas.length === 0
+          ? "Não encontrei informações suficientes: ainda não há tarefas cadastradas."
+          : "Não há tarefas atrasadas nos dados atuais do projeto.";
+      }
+      return `Tarefas atrasadas (${atrasadas.length}): ${descreverTarefas(atrasadas)}.`;
+    }
+
+    if (
+      texto.includes("bloque") ||
+      texto.includes("bloqueio") ||
+      texto.includes("dependencia")
+    ) {
+      const sprintsAtivas = this.store
+        .listarSprints()
+        .filter(
+          (sprint) =>
+            sprint.status === "ativa" &&
+            sprint.dataInicio <= dataReferencia &&
+            sprint.dataFim >= dataReferencia,
+        );
+      if (sprintsAtivas.length === 0) {
+        return "Não encontrei uma Sprint em andamento na data atual do projeto.";
+      }
+
+      const bloqueios = sprintsAtivas.flatMap((sprint) => {
+        const tarefasDaSprint =
+          this.store.listarTarefasDaSprint(sprint.id) ?? [];
+        return tarefasDaSprint
+          .filter((tarefa) => !tarefaEstaConcluida(tarefa))
+          .map((tarefa) => ({
+            tarefa,
+            bloqueadoras: this.store
+              .listarBloqueadoras(tarefa)
+              .filter((item) => !tarefaEstaConcluida(item)),
+            sprint,
+          }))
+          .filter((item) => item.bloqueadoras.length > 0);
+      });
+      if (bloqueios.length === 0) {
+        return "Não encontrei tarefas bloqueadas por dependências nas Sprints em andamento.";
+      }
+      return `Bloqueios encontrados: ${bloqueios
+        .map(
+          ({ tarefa, bloqueadoras, sprint }) =>
+            `${tarefa.titulo} (${sprint.nome}) depende de ${descreverTarefas(bloqueadoras)}`,
+        )
+        .join("; ")}.`;
+    }
+
+    if (
+      (texto.includes("responsavel") || texto.includes("responsabilidade")) &&
+      (texto.includes("sem") ||
+        texto.includes("nao tem") ||
+        texto.includes("nao possu") ||
+        texto.includes("nenhum"))
+    ) {
+      const semResponsavel = tarefas.filter(
+        (tarefa) =>
+          !tarefaEstaConcluida(tarefa) &&
+          !(typeof tarefa.responsavel === "string" && tarefa.responsavel.trim()),
+      );
+      return semResponsavel.length === 0
+        ? "Não há tarefas pendentes sem responsável nos dados atuais."
+        : `Tarefas pendentes sem responsável (${semResponsavel.length}): ${descreverTarefas(semResponsavel)}.`;
+    }
+
+    if (
+      texto.includes("responsavel") ||
+      texto.includes("integrante") ||
+      texto.includes("distribuicao")
+    ) {
+      const atribuicoes = new Map();
+      for (const tarefa of tarefas) {
+        if (typeof tarefa.responsavel !== "string" || !tarefa.responsavel.trim()) {
+          continue;
+        }
+        const nome = tarefa.responsavel.trim();
+        const chave = nome.toLocaleLowerCase("pt-BR");
+        const registro = atribuicoes.get(chave) ?? { nome, total: 0 };
+        registro.total += 1;
+        atribuicoes.set(chave, registro);
+      }
+      if (atribuicoes.size === 0) {
+        return "Não encontrei tarefas atribuídas a integrantes nos dados atuais.";
+      }
+      const maiorCarga = Math.max(
+        ...[...atribuicoes.values()].map(({ total }) => total),
+      );
+      const lideres = [...atribuicoes.values()]
+        .filter(({ total }) => total === maiorCarga)
+        .map(({ nome }) => nome);
+      const distribuicao = [...atribuicoes.values()]
+        .map(({ nome, total }) => `${nome}: ${total}`)
+        .join("; ");
+      return `${lideres.join(" e ")} possui${lideres.length > 1 ? "em" : ""} mais tarefas atribuídas (${maiorCarga}). Distribuição: ${distribuicao}.`;
+    }
+
+    if (texto.includes("risco") || texto.includes("riscos")) {
+      const pendentes = tarefas.filter((tarefa) => !tarefaEstaConcluida(tarefa));
+      if (pendentes.length === 0) {
+        return tarefas.length === 0
+          ? "Não encontrei informações suficientes: ainda não há tarefas cadastradas."
+          : "Não há tarefas pendentes para avaliar riscos.";
+      }
+      const analises = pendentes.map((tarefa) => ({
+        tarefa,
+        risco: this.store.analisarRiscoAtraso(tarefa, dataReferencia),
+      }));
+      const identificados = analises.filter(
+        ({ risco }) => risco && ["alto", "medio"].includes(risco.nivelRisco),
+      );
+      const semDados = analises.filter(
+        ({ risco }) => !risco || !risco.dadosSuficientes,
+      );
+      if (identificados.length === 0 && semDados.length === 0) {
+        return "A análise local não identificou fatores de risco de prazo nas tarefas pendentes.";
+      }
+      const partes = [];
+      if (identificados.length > 0) {
+        partes.push(
+          `Fatores identificados (estimativa local): ${identificados
+            .map(
+              ({ tarefa, risco }) =>
+                `${tarefa.titulo} — risco ${risco.nivelRisco}: ${risco.fatores.join(", ")}`,
+            )
+            .join("; ")}`,
+        );
+      }
+      if (semDados.length > 0) {
+        partes.push(
+          `Dados insuficientes para avaliar: ${descreverTarefas(
+            semDados.map(({ tarefa }) => tarefa),
+          )}`,
+        );
+      }
+      return `${partes.join(". ")}.`;
+    }
+
+    if (
+      texto.includes("andamento") ||
+      texto.includes("progresso") ||
+      texto.includes("status do projeto") ||
+      texto.includes("como esta o projeto")
+    ) {
+      if (tarefas.length === 0) {
+        return "Não encontrei informações suficientes: ainda não há tarefas cadastradas.";
+      }
+      const concluidas = tarefas.filter(tarefaEstaConcluida).length;
+      const sprintsAtivas = this.store
+        .listarSprints()
+        .filter((sprint) => sprint.status === "ativa");
+      const percentual = Math.round((concluidas / tarefas.length) * 100);
+      return (
+        `Andamento com base nas tarefas cadastradas: ${concluidas} de ${tarefas.length} ` +
+        `concluídas (${percentual}%); ${tarefas.length - concluidas} pendentes; ` +
+        `${sprintsAtivas.length} Sprint(s) ativa(s).`
+      );
+    }
+
+    return (
+      "Não encontrei informações suficientes para responder. Posso consultar tarefas " +
+      "atrasadas, bloqueios da Sprint em andamento, responsáveis, andamento e riscos de prazo."
+    );
+  }
+}
+
 function criarEventoAuditoria(
   tarefaId,
   operacao,

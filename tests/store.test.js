@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  AssistenteProjeto,
   AssistenteIA,
   TodoStore,
   IntegradorIA,
@@ -8,6 +9,79 @@ import {
   ClassificadorIA,
   GerenciadorDependencias,
 } from "../src/store.js";
+
+export function testarAssistenteProjeto() {
+  const store = new TodoStore(null);
+  const atrasada = store.adicionar("Corrigir falha", "alta", "2026-11-28");
+  const bloqueadora = store.adicionar("Liberar ambiente", "alta");
+  const bloqueada = store.adicionar("Validar entrega", "média", "2026-12-15");
+  store.adicionar("Revisar documentação");
+  const concluida = store.adicionar("Publicar relatório");
+  store.atualizarStatus(concluida.id, "concluido");
+  store.atribuirResponsaveis([
+    { tarefaId: atrasada.id, responsavel: "Ana" },
+    { tarefaId: bloqueadora.id, responsavel: "Ana" },
+    { tarefaId: bloqueada.id, responsavel: "Bia" },
+  ]);
+  store.criarDependencia(bloqueada.id, bloqueadora.id);
+  const sprint = store.criarSprint(
+    "Sprint atual",
+    "Validar a entrega",
+    "2026-11-01",
+    "2026-12-01",
+  );
+  store.adicionarTarefasASprint(sprint.id, [bloqueada.id, bloqueadora.id]);
+
+  const chat = new AssistenteProjeto(store);
+  assert.match(
+    chat.responder("Quais tarefas estão atrasadas?", "2026-11-30"),
+    /Corrigir falha/,
+  );
+  assert.doesNotMatch(
+    chat.responder("Quais tarefas estão atrasadas?", "2026-11-30"),
+    /Publicar relatório/,
+  );
+  assert.match(
+    chat.responder("O que está bloqueando a Sprint atual?", "2026-11-30"),
+    /Validar entrega.*Liberar ambiente/,
+  );
+  assert.match(
+    chat.responder("Qual integrante possui mais tarefas?"),
+    /Ana possui mais tarefas atribuídas \(2\)/,
+  );
+  assert.match(
+    chat.responder("Quais tarefas não possuem responsável?"),
+    /Revisar documentação/,
+  );
+  assert.match(
+    chat.responder("Como está o andamento do projeto?"),
+    /1 de 5 concluídas \(20%\)/,
+  );
+  assert.match(
+    chat.responder("Quais são os principais riscos?", "2026-11-30"),
+    /Corrigir falha.*risco alto/,
+  );
+  assert.match(
+    chat.responder("Quais permissões eu tenho?"),
+    /não possui autenticação nem controle de permissões/,
+  );
+  assert.match(
+    chat.responder("Qual a cotação do dólar?"),
+    /Não encontrei informações suficientes/,
+  );
+  assert.throws(() => chat.responder("   "), RangeError);
+
+  const chatSemDados = new AssistenteProjeto(new TodoStore(null));
+  assert.match(
+    chatSemDados.responder("Como está o andamento do projeto?"),
+    /Não encontrei informações suficientes/,
+  );
+}
+
+test(
+  "chat responde com dados locais e trata perguntas sem dados ou inválidas",
+  testarAssistenteProjeto,
+);
 
 export function testarAdicionarTarefa() {
   const dados = new Map();
