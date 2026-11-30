@@ -528,6 +528,346 @@ export class TodoStore {
               status: statusSalvo || "novo",
               prioridade: normalizarPrioridade(tarefa.prioridade),
               prazo: normalizarPrazo(tarefa.prazo),
+              ...(tarefa.classificacao
+                ? {
+                    classificacao: normalizarClassificacao(
+                      tarefa.classificacao,
+                    ),
+                  }
+                : {}),
+            };
+          })
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  salvar() {
+    if (!this.armazenamento) return true;
+    try {
+      this.armazenamento.setItem(CHAVE, JSON.stringify(this.tarefas));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  listar() {
+    return [...this.tarefas];
+  }
+
+  filtrar(filtro = "all") {
+    if (filtro === "active")
+      return this.tarefas.filter((tarefa) => !tarefa.concluida);
+    if (filtro === "completed")
+      return this.tarefas.filter((tarefa) => tarefa.concluida);
+    return this.listar();
+  }
+
+  adicionar(titulo, prioridade = "média", prazo = null) {
+    if (typeof titulo !== "string") return null;
+    const tituloTratado = titulo.trim();
+    if (!tituloTratado) return null;
+    const tarefa = criarTarefa(tituloTratado, prioridade, prazo);
+    this.tarefas.push(tarefa);
+    try {
+      if (!this.salvar()) throw new Error("Falha ao salvar tarefa.");
+      this.registrarEvento(tarefa.id, "criar", {
+        titulo: tarefa.titulo,
+        prioridade: tarefa.prioridade,
+        prazo: tarefa.prazo,
+      });
+    } catch (erro) {
+      this.tarefas.pop();
+      this.salvar();
+      throw erro;
+    }
+    return tarefa;
+  }
+
+  editar(id, titulo) {
+    if (typeof titulo !== "string") return null;
+    const tituloTratado = titulo.trim();
+    if (!tituloTratado) return null;
+    const tarefa = this.tarefas.find((item) => item.id === id);
+    if (!tarefa) return null;
+    if (tarefa.titulo === tituloTratado) return tarefa;
+    const tituloAnterior = tarefa.titulo;
+    return executarAlteracao(this, () => {
+      tarefa.titulo = tituloTratado;
+      this.registrarEvento(tarefa.id, "editar", {
+        tituloAnterior,
+        tituloNovo: tituloTratado,
+      });
+      return tarefa;
+    });
+  }
+
+  atualizarStatus(id, status) {
+    if (!STATUS_VALIDOS.includes(status)) {
+      throw new RangeError(
+        `Status inválido. Valores permitidos: ${STATUS_VALIDOS.join(", ")}.`,
+      );
+    }
+    const tarefa = this.tarefas.find((item) => item.id === id);
+    if (!tarefa) return null;
+    if (tarefa.status === status) return tarefa;
+    const statusAnterior = tarefa.status;
+    const eventosAnteriores = this.eventosAuditoria.map((evento) => ({
+      ...evento,
+      detalhes: { ...evento.detalhes },
+    }));
+    tarefa.status = status;
+    try {
+      if (!this.salvar()) throw new Error("Falha ao salvar status da tarefa.");
+      this.registrarEvento(tarefa.id, "alterar_status", {
+        statusAnterior,
+        statusNovo: status,
+      });
+    } catch (erro) {
+      tarefa.status = statusAnterior;
+      this.eventosAuditoria = eventosAnteriores;
+      this.salvar();
+      this.salvarAuditoria();
+      throw erro;
+    }
+    return tarefa;
+  }
+
+  alternar(id) {
+    const tarefa = this.tarefas.find((item) => item.id === id);
+    if (!tarefa) return;
+    executarAlteracao(this, () => {
+      tarefa.concluida = !tarefa.concluida;
+      this.registrarEvento(tarefa.id, "alterar_conclusao", {
+        concluida: tarefa.concluida,
+      });
+    });
+  }
+
+  alternarTodas() {
+    if (this.tarefas.length === 0) return;
+    const marcarComoConcluidas = !this.tarefas.every(
+      (tarefa) => tarefa.concluida,
+    );
+    executarAlteracao(this, () => {
+      for (const tarefa of this.tarefas) {
+        tarefa.concluida = marcarComoConcluidas;
+        this.registrarEvento(tarefa.id, "alterar_conclusao", {
+          concluida: marcarComoConcluidas,
+          origemOperacao: "alternar_todas",
+        });
+      }
+    });
+  }
+
+  limparConcluidas() {
+    const tarefasPendentes = this.tarefas.filter((tarefa) => !tarefa.concluida);
+    const removidas = this.tarefas.length - tarefasPendentes.length;
+    if (removidas === 0) return 0;
+    return executarAlteracao(this, () => {
+      this.tarefas = tarefasPendentes;
+      return removidas;
+    });
+  }
+
+  remover(id) {
+    const indice = this.tarefas.findIndex((tarefa) => tarefa.id === id);
+    if (indice === -1) return;
+    const tarefaRemovida = this.tarefas[indice];
+    executarAlteracao(this, () => {
+      this.registrarEvento(tarefaRemovida.id, "excluir", {
+        titulo: tarefaRemovida.titulo,
+        status: tarefaRemovida.status,
+        prioridade: tarefaRemovida.prioridade,
+        prazo: tarefaRemovida.prazo,
+      });
+      this.tarefas.splice(indice, 1);
+    });
+  }
+
+  estaAtrasada(tarefaOuId, hoje) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.tarefas.find((item) => item.id === tarefaOuId)
+        : tarefaOuId;
+    if (!tarefa || tarefa.concluida || !tarefa.prazo) return false;
+
+    let hojeISO;
+    if (typeof hoje === "string" && /^\d{4}-\d{2}-\d{2}$/.test(hoje)) {
+      hojeISO = hoje;
+    } else {
+      const agora =
+        hoje instanceof Date && !Number.isNaN(hoje.getTime())
+          ? hoje
+          : new Date();
+      const ano = agora.getFullYear();
+      const mes = String(agora.getMonth() + 1).padStart(2, "0");
+      const dia = String(agora.getDate()).padStart(2, "0");
+      hojeISO = `${ano}-${mes}-${dia}`;
+    }
+    return normalizarPrazo(tarefa.prazo) !== null && tarefa.prazo < hojeISO;
+  }
+
+  carregarAuditoria() {
+    if (!this.armazenamento) return [];
+    try {
+      const bruto = this.armazenamento.getItem(CHAVE_AUDITORIA);
+      if (!bruto) return [];
+      return normalizarEventos(JSON.parse(bruto));
+    } catch {
+      return [];
+    }
+  }
+
+  salvarAuditoria() {
+    if (!this.armazenamento) return true;
+    try {
+      this.armazenamento.setItem(
+        CHAVE_AUDITORIA,
+        JSON.stringify(this.eventosAuditoria),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  configurarAuditoria(autor = "usuario", origem = "usuario") {
+    this.contextoAuditoria = {
+      autor:
+        typeof autor === "string" && autor.trim() ? autor.trim() : "usuario",
+      origem: origem === "ia" ? "ia" : "usuario",
+    };
+  }
+
+  registrarEvento(tarefaId, operacao, detalhes = {}, contexto = null) {
+    if (
+      typeof tarefaId !== "string" ||
+      tarefaId.length === 0 ||
+      typeof operacao !== "string" ||
+      operacao.trim().length === 0
+    )
+      return null;
+
+    const contextoAtual =
+      contexto && typeof contexto === "object"
+        ? contexto
+        : this.contextoAuditoria;
+    const evento = criarEventoAuditoria(
+      tarefaId,
+      operacao.trim(),
+      contextoAtual.autor,
+      contextoAtual.origem,
+      detalhes,
+    );
+    this.eventosAuditoria.push(evento);
+    if (!this.salvarAuditoria()) {
+      this.eventosAuditoria.pop();
+      throw new Error("Falha ao salvar registro de auditoria.");
+    }
+    return evento;
+  }
+
+  listarHistorico(tarefaId) {
+    if (typeof tarefaId !== "string" || tarefaId.length === 0) return [];
+    return normalizarEventos(
+      this.eventosAuditoria.filter((evento) => evento.tarefaId === tarefaId),
+    ).map((evento) => ({ ...evento, detalhes: { ...evento.detalhes } }));
+  }
+
+  obterClassificacao(tarefaOuId) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.tarefas.find((item) => item.id === tarefaOuId)
+        : tarefaOuId;
+    if (!tarefa) return null;
+    return normalizarClassificacao(tarefa.classificacao);
+  }
+
+  definirClassificacao(tarefaOuId, classificacao) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.tarefas.find((item) => item.id === tarefaOuId)
+        : tarefaOuId;
+    if (!tarefa) return null;
+
+    const normalizada = normalizarClassificacao(classificacao);
+    if (!normalizada) throw new RangeError("Classificação inválida.");
+
+    if (
+      tarefa.classificacao?.origem === "manual" &&
+      classificacao.origem !== "manual"
+    ) {
+      return {
+        ...tarefa.classificacao,
+        dependencias: [...(tarefa.classificacao.dependencias ?? [])],
+      };
+    }
+
+    tarefa.classificacao = {
+      ...normalizada,
+      ...(Object.prototype.hasOwnProperty.call(classificacao, "aceita")
+        ? { aceita: classificacao.aceita === true }
+        : {}),
+    };
+    if (!this.salvar()) {
+      tarefa.classificacao = null;
+      throw new Error("Falha ao salvar classificação da tarefa.");
+    }
+    return {
+      ...tarefa.classificacao,
+      dependencias: [...(tarefa.classificacao.dependencias ?? [])],
+    };
+  }
+
+  modificarClassificacao(tarefaOuId, alteracoes) {
+    const atual = this.obterClassificacao(tarefaOuId) ?? {};
+    return this.definirClassificacao(tarefaOuId, {
+      ...atual,
+      ...alteracoes,
+      origem: "manual",
+      aceita: true,
+    });
+  }
+
+  carregar() {
+    if (!this.armazenamento) return [];
+    try {
+      const bruto = this.armazenamento.getItem(CHAVE);
+      if (!bruto) return [];
+      const tarefas = JSON.parse(bruto);
+      if (!Array.isArray(tarefas)) return [];
+      const tarefasValidas = tarefas.every(
+        (tarefa) =>
+          tarefa &&
+          typeof tarefa === "object" &&
+          !Array.isArray(tarefa) &&
+          typeof tarefa.id === "string" &&
+          tarefa.id.length > 0 &&
+          typeof tarefa.titulo === "string" &&
+          tarefa.titulo.trim().length > 0 &&
+          typeof tarefa.concluida === "boolean" &&
+          typeof tarefa.criadaEm === "string" &&
+          tarefa.criadaEm.length > 0,
+      );
+      return tarefasValidas
+        ? tarefas.map((tarefa) => {
+            const statusSalvo =
+              typeof tarefa.status === "string" ? tarefa.status.trim() : "";
+            return {
+              ...tarefa,
+              status: statusSalvo || "novo",
+              prioridade: normalizarPrioridade(tarefa.prioridade),
+              prazo: normalizarPrazo(tarefa.prazo),
+              ...(tarefa.classificacao
+                ? {
+                    classificacao: normalizarClassificacao(
+                      tarefa.classificacao,
+                    ),
+                  }
+                : {}),
             };
           })
         : [];
@@ -820,3 +1160,245 @@ function normalizarEventos(eventos) {
     }))
     .sort((a, b) => a.dataHora.localeCompare(b.dataHora));
 }
+
+function normalizarClassificacao(classificacao) {
+  if (
+    !classificacao ||
+    typeof classificacao !== "object" ||
+    Array.isArray(classificacao)
+  ) {
+    return null;
+  }
+
+  const niveis = ["baixa", "media", "média", "alta"];
+  const normalizarNivel = (valor) => {
+    if (typeof valor !== "string") return null;
+    const nivel = valor.trim().toLowerCase();
+    if (!niveis.includes(nivel)) return null;
+    return nivel === "media" ? "média" : nivel;
+  };
+
+  const prazoEstimado =
+    typeof classificacao.prazoEstimado === "string"
+      ? classificacao.prazoEstimado.trim()
+      : null;
+  const prazoValido =
+    prazoEstimado === null || prazoEstimado.length === 0
+      ? null
+      : /^\d+(?:\.\d+)?\s*(?:dia|dias|semana|semanas|hora|horas)$/.test(
+            prazoEstimado,
+          )
+        ? prazoEstimado
+        : normalizarPrazo(prazoEstimado);
+
+  const dependencias = Array.isArray(classificacao.dependencias)
+    ? classificacao.dependencias
+        .filter((item) => typeof item === "string" && item.trim())
+        .map((item) => item.trim())
+    : [];
+  const dadosInsuficientes = Array.isArray(classificacao.dadosInsuficientes)
+    ? classificacao.dadosInsuficientes
+        .filter((item) => typeof item === "string" && item.trim())
+        .map((item) => item.trim())
+    : [];
+
+  return {
+    dificuldade: normalizarNivel(classificacao.dificuldade),
+    urgencia: normalizarNivel(classificacao.urgencia),
+    prioridade: normalizarNivel(classificacao.prioridade),
+    prazoEstimado: prazoValido,
+    complexidadeTecnica: normalizarNivel(classificacao.complexidadeTecnica),
+    dependencias,
+    dadosInsuficientes,
+    estimadaPorIA: classificacao.estimadaPorIA === true,
+    origem: classificacao.origem === "manual" ? "manual" : "ia",
+  };
+}
+export class ClassificadorIA {
+  constructor(store, provedor = null) {
+    if (store && typeof store === "object" && typeof store.store === "object") {
+      provedor = store.provedor ?? provedor;
+      store = store.store;
+    }
+    if (!store || typeof store.listar !== "function") {
+      throw new TypeError("Um TodoStore válido é obrigatório.");
+    }
+    this.store = store;
+    this.provedor = provedor;
+  }
+
+  async analisar(tarefaOuId) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.store.tarefas.find((item) => item.id === tarefaOuId)
+        : tarefaOuId;
+    if (!tarefa || typeof tarefa !== "object") {
+      throw new RangeError("A tarefa a ser analisada não existe.");
+    }
+
+    const atual = this.store.obterClassificacao?.(tarefa.id);
+    if (atual?.origem === "manual") return atual;
+
+    let sugestao;
+    if (this.provedor && typeof this.provedor.solicitar === "function") {
+      const resposta = await this.provedor.solicitar(
+        "Classifique a tarefa em JSON. Use dificuldade, urgencia, prioridade, prazoEstimado, " +
+          "complexidadeTecnica, dependencias e dadosInsuficientes. Não invente dados. " +
+          `Tarefa: ${JSON.stringify({ titulo: tarefa.titulo, descricao: tarefa.descricao ?? null, prazo: tarefa.prazo ?? null, prioridade: tarefa.prioridade })}`,
+      );
+      try {
+        sugestao = JSON.parse(resposta);
+      } catch {
+        throw new Error(
+          "Resposta incompatível com o formato de classificação.",
+        );
+      }
+    } else {
+      sugestao = this._gerarSugestaoLocal(tarefa);
+    }
+
+    return this.validarSugestao(sugestao);
+  }
+
+  async analisarTarefa(tarefaOuId) {
+    return this.analisar(tarefaOuId);
+  }
+
+  async sugerirClassificacao(tarefaOuId) {
+    return this.analisar(tarefaOuId);
+  }
+
+  _gerarSugestaoLocal(tarefa) {
+    const texto = `${tarefa.titulo ?? ""} ${tarefa.descricao ?? ""}`.trim();
+    if (!texto) {
+      return {
+        dificuldade: null,
+        urgencia: null,
+        prioridade: null,
+        prazoEstimado: null,
+        complexidadeTecnica: null,
+        dependencias: [],
+        dadosInsuficientes: ["titulo", "descricao"],
+      };
+    }
+
+    const textoNormalizado = texto.toLowerCase();
+    const dificuldade = /arquitetura|integração|banco|segurança|api/.test(
+      textoNormalizado,
+    )
+      ? "alta"
+      : /teste|documentação|interface|formulário/.test(textoNormalizado)
+        ? "media"
+        : "baixa";
+    const urgencia = /urgente|crítico|hoje|imediato/.test(textoNormalizado)
+      ? "alta"
+      : /quando possível|planejado/.test(textoNormalizado)
+        ? "baixa"
+        : "media";
+
+    return {
+      dificuldade,
+      urgencia,
+      prioridade:
+        tarefa.prioridade === "alta" || tarefa.prioridade === "baixa"
+          ? tarefa.prioridade
+          : "média",
+      prazoEstimado: tarefa.prazo ?? null,
+      complexidadeTecnica: dificuldade,
+      dependencias: [],
+      dadosInsuficientes: [],
+      estimadaPorIA: tarefa.prazo != null,
+    };
+  }
+
+  validarSugestao(sugestao) {
+    if (!sugestao || typeof sugestao !== "object" || Array.isArray(sugestao)) {
+      throw new Error("Resposta incompatível com o formato de classificação.");
+    }
+
+    const normalizada = normalizarClassificacao({ ...sugestao, origem: "ia" });
+    if (!normalizada) {
+      throw new Error("Resposta incompatível com o formato de classificação.");
+    }
+
+    const nulosPermitidos = sugestao.dadosInsuficientes?.length > 0;
+    for (const campo of [
+      "dificuldade",
+      "urgencia",
+      "prioridade",
+      "complexidadeTecnica",
+    ]) {
+      if (normalizada[campo] === null && !nulosPermitidos) {
+        throw new Error(`Classificação incompatível: ${campo} ausente.`);
+      }
+    }
+
+    return normalizada;
+  }
+
+  aceitar(tarefaId, sugestao = null) {
+    if (typeof tarefaId !== "string" || !tarefaId.trim()) {
+      throw new RangeError(
+        "A tarefa a ser classificada deve ser identificada.",
+      );
+    }
+    const tarefa = this.store.tarefas.find((item) => item.id === tarefaId);
+    if (!tarefa) throw new RangeError("A tarefa informada não existe.");
+
+    const proposta = sugestao
+      ? normalizarClassificacao({ ...sugestao, origem: "ia" })
+      : this.store.obterClassificacao(tarefaId);
+    if (!proposta) throw new RangeError("Não existe sugestão para aceitar.");
+
+    return this.store.definirClassificacao(tarefaId, {
+      ...proposta,
+      origem: "ia",
+      aceita: true,
+    });
+  }
+
+  rejeitar(tarefaId) {
+    if (typeof tarefaId !== "string" || !tarefaId.trim()) {
+      throw new RangeError(
+        "A tarefa a ser classificada deve ser identificada.",
+      );
+    }
+    const tarefa = this.store.tarefas.find((item) => item.id === tarefaId);
+    if (!tarefa) throw new RangeError("A tarefa informada não existe.");
+    return this.store.definirClassificacao(tarefaId, {
+      dificuldade: null,
+      urgencia: null,
+      prioridade: null,
+      prazoEstimado: null,
+      complexidadeTecnica: null,
+      dependencias: [],
+      dadosInsuficientes: ["Sugestão rejeitada pelo usuário"],
+      estimadaPorIA: false,
+      origem: "manual",
+      aceita: false,
+    });
+  }
+
+  modificar(tarefaId, alteracoes) {
+    if (
+      !alteracoes ||
+      typeof alteracoes !== "object" ||
+      Array.isArray(alteracoes)
+    ) {
+      throw new RangeError("As alterações manuais são obrigatórias.");
+    }
+    const atual = this.store.obterClassificacao(tarefaId) ?? {};
+    const proposta = normalizarClassificacao({
+      ...atual,
+      ...alteracoes,
+      origem: "manual",
+      aceita: true,
+    });
+    if (!proposta)
+      throw new RangeError("Não foi possível validar a classificação manual.");
+
+    return this.store.definirClassificacao(tarefaId, proposta);
+  }
+}
+
+export { ClassificadorIA as ClassificadorTarefas };

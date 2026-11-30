@@ -5,6 +5,7 @@ import {
   TodoStore,
   IntegradorIA,
   ProvedorIA,
+  ClassificadorIA,
 } from "../src/store.js";
 
 export function testarAdicionarTarefa() {
@@ -1318,4 +1319,93 @@ export function testarIntegracaoAssistenteGerenciamento() {
 test(
   "assistente prepara e confirma criação/edição sem alterar ao cancelar",
   testarIntegracaoAssistenteGerenciamento,
+);
+
+export async function testarClassificacaoAutomatica() {
+  const dados = new Map();
+  const armazenamento = {
+    getItem(chave) {
+      return dados.get(chave) ?? null;
+    },
+    setItem(chave, valor) {
+      dados.set(chave, valor);
+    },
+  };
+  const store = new TodoStore(armazenamento);
+  const dependente = store.adicionar("Configurar banco", "alta");
+  const tarefa = store.adicionar("Integrar API segura", "media", "2026-12-20");
+
+  const provedor = {
+    async solicitar() {
+      return JSON.stringify({
+        dificuldade: "alta",
+        urgencia: "alta",
+        prioridade: "alta",
+        prazoEstimado: "2026-12-20",
+        complexidadeTecnica: "alta",
+        dependencias: [dependente.id],
+        dadosInsuficientes: [],
+        estimadaPorIA: true,
+      });
+    },
+  };
+  const classificador = new ClassificadorIA(store, provedor);
+  const sugestao = await classificador.analisar(tarefa);
+
+  assert.equal(sugestao.dificuldade, "alta");
+  assert.equal(sugestao.urgencia, "alta");
+  assert.equal(sugestao.prioridade, "alta");
+  assert.equal(sugestao.prazoEstimado, "2026-12-20");
+  assert.equal(sugestao.complexidadeTecnica, "alta");
+  assert.deepEqual(sugestao.dependencias, [dependente.id]);
+  assert.equal(sugestao.estimadaPorIA, true);
+
+  const aceita = classificador.aceitar(tarefa.id, sugestao);
+  assert.equal(aceita.origem, "ia");
+  assert.equal(aceita.aceita, true);
+  assert.equal(store.obterClassificacao(tarefa.id).prazoEstimado, "2026-12-20");
+
+  const modificada = classificador.modificar(tarefa.id, {
+    dificuldade: "baixa",
+    urgencia: "media",
+    prioridade: "baixa",
+  });
+  assert.equal(modificada.origem, "manual");
+  assert.equal(modificada.dificuldade, "baixa");
+  assert.equal(modificada.prioridade, "baixa");
+  assert.deepEqual(modificada.dependencias, [dependente.id]);
+
+  const analisadaNovamente = await classificador.analisar(tarefa.id);
+  assert.equal(analisadaNovamente.dificuldade, "baixa");
+  assert.equal(analisadaNovamente.origem, "manual");
+
+  const recarregada = new TodoStore(armazenamento);
+  assert.equal(recarregada.obterClassificacao(tarefa.id).dificuldade, "baixa");
+  assert.equal(recarregada.obterClassificacao(tarefa.id).origem, "manual");
+
+  const semDados = await new ClassificadorIA(store).analisar({
+    id: "sem-dados",
+    titulo: "",
+  });
+  assert.deepEqual(semDados.dadosInsuficientes, ["titulo", "descricao"]);
+  assert.equal(semDados.dificuldade, null);
+
+  const rejeitada = classificador.rejeitar(dependente.id);
+  assert.equal(rejeitada.origem, "manual");
+  assert.equal(rejeitada.aceita, false);
+
+  await assert.rejects(
+    classificador.analisar("id-inexistente"),
+    /tarefa a ser analisada não existe/,
+  );
+
+  assert.throws(
+    () => new ClassificadorIA({}),
+    /TodoStore válido é obrigatório/,
+  );
+}
+
+test(
+  "classificação sugere níveis, dependências e estimações sem sobrescrever decisões manuais",
+  testarClassificacaoAutomatica,
 );
