@@ -240,6 +240,215 @@ export class ProvedorIA {
   }
 }
 
+export class IntegracaoGitHub {
+  constructor(opcoes = {}) {
+    if (!opcoes || typeof opcoes !== "object" || Array.isArray(opcoes)) {
+      throw new TypeError("As opções da integração GitHub são inválidas.");
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(opcoes, "token") ||
+      Object.prototype.hasOwnProperty.call(opcoes, "accessToken") ||
+      Object.prototype.hasOwnProperty.call(opcoes, "apiKey")
+    ) {
+      throw new RangeError(
+        "Tokens não são aceitos no frontend; use somente repositórios públicos.",
+      );
+    }
+    this.fetch = opcoes.fetch ?? globalThis.fetch;
+    this.repositorio = null;
+  }
+
+  _separarRepositorio(valor) {
+    if (typeof valor !== "string") {
+      throw new RangeError("Informe o repositório no formato owner/repo.");
+    }
+    const partes = valor.trim().split("/");
+    const [owner, repo] = partes;
+    if (
+      partes.length !== 2 ||
+      !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner ?? "") ||
+      !/^[A-Za-z0-9_.-]+$/.test(repo ?? "") ||
+      repo === "." ||
+      repo === ".."
+    ) {
+      throw new RangeError("Informe o repositório no formato owner/repo.");
+    }
+    return { owner, repo };
+  }
+
+  async _obter(caminho) {
+    if (typeof this.fetch !== "function") {
+      throw new Error("A API do GitHub não está disponível neste ambiente.");
+    }
+
+    let resposta;
+    try {
+      resposta = await this.fetch(`https://api.github.com${caminho}`, {
+        method: "GET",
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+    } catch {
+      throw new Error("Falha de rede ao acessar a API do GitHub.");
+    }
+
+    if (!resposta || typeof resposta.ok !== "boolean") {
+      throw new Error("Resposta inválida da API do GitHub.");
+    }
+    if (!resposta.ok) {
+      if (resposta.status === 401) {
+        throw new Error("O GitHub recusou a solicitação de acesso (401).");
+      }
+      if (resposta.status === 403) {
+        throw new Error(
+          "O GitHub negou a solicitação (403): verifique permissões e limite da API.",
+        );
+      }
+      if (resposta.status === 404) {
+        throw new Error(
+          "Repositório não encontrado ou privado; sem token, só é possível acessar repositórios públicos.",
+        );
+      }
+      throw new Error(
+        `A API do GitHub respondeu com erro (${resposta.status ?? "desconhecido"}).`,
+      );
+    }
+
+    try {
+      return await resposta.json();
+    } catch {
+      throw new Error("A API do GitHub retornou JSON inválido.");
+    }
+  }
+
+  async conectar(valor) {
+    this.repositorio = null;
+    const { owner, repo } = this._separarRepositorio(valor);
+    const caminho = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+    const dados = await this._obter(caminho);
+    if (
+      !dados ||
+      typeof dados !== "object" ||
+      typeof dados.full_name !== "string" ||
+      !dados.full_name.trim()
+    ) {
+      throw new Error("Resposta inválida ao conectar o repositório.");
+    }
+    this.repositorio = { owner, repo, nome: dados.full_name };
+    return {
+      nome: dados.full_name,
+      url: typeof dados.html_url === "string" ? dados.html_url : null,
+      branchPadrao:
+        typeof dados.default_branch === "string"
+          ? dados.default_branch
+          : null,
+    };
+  }
+
+  _caminhoRepositorio(recurso, parametros = "") {
+    if (!this.repositorio) {
+      throw new RangeError("Conecte um repositório antes de consultar dados.");
+    }
+    const { owner, repo } = this.repositorio;
+    return (
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}` +
+      `/${recurso}?per_page=100${parametros}`
+    );
+  }
+
+  async _obterLista(recurso, parametros = "") {
+    const dados = await this._obter(
+      this._caminhoRepositorio(recurso, parametros),
+    );
+    if (!Array.isArray(dados)) {
+      throw new Error(`Resposta inválida ao consultar ${recurso} do GitHub.`);
+    }
+    return dados;
+  }
+
+  async consultarBranches() {
+    const branches = await this._obterLista("branches");
+    if (
+      branches.some(
+        (branch) =>
+          !branch ||
+          typeof branch.name !== "string" ||
+          !branch.commit ||
+          typeof branch.commit.sha !== "string",
+      )
+    ) {
+      throw new Error("O GitHub retornou branches em formato inválido.");
+    }
+    return branches.map((branch) => ({
+      nome: branch.name,
+      sha: branch.commit.sha,
+      protegida: branch.protected === true,
+    }));
+  }
+
+  async consultarCommits() {
+    const commits = await this._obterLista("commits");
+    if (
+      commits.some(
+        (commit) =>
+          !commit ||
+          typeof commit.sha !== "string" ||
+          typeof commit.commit?.message !== "string",
+      )
+    ) {
+      throw new Error("O GitHub retornou commits em formato inválido.");
+    }
+    return commits.map((commit) => ({
+      sha: commit.sha,
+      mensagem: commit.commit.message,
+      url: typeof commit.html_url === "string" ? commit.html_url : null,
+    }));
+  }
+
+  async consultarPullRequests() {
+    const pullRequests = await this._obterLista("pulls", "&state=all");
+    if (
+      pullRequests.some(
+        (pullRequest) =>
+          !pullRequest ||
+          !Number.isInteger(pullRequest.number) ||
+          typeof pullRequest.title !== "string" ||
+          typeof pullRequest.state !== "string",
+      )
+    ) {
+      throw new Error("O GitHub retornou Pull Requests em formato inválido.");
+    }
+    return pullRequests.map((pullRequest) => ({
+      numero: pullRequest.number,
+      titulo: pullRequest.title,
+      estado: pullRequest.state,
+      url:
+        typeof pullRequest.html_url === "string"
+          ? pullRequest.html_url
+          : null,
+    }));
+  }
+
+  async consultarInformacoes() {
+    if (!this.repositorio) {
+      throw new RangeError("Conecte um repositório antes de consultar dados.");
+    }
+    const [branches, commits, pullRequests] = await Promise.all([
+      this.consultarBranches(),
+      this.consultarCommits(),
+      this.consultarPullRequests(),
+    ]);
+    return {
+      repositorio: this.repositorio.nome,
+      branches,
+      commits,
+      pullRequests,
+    };
+  }
+}
+
 export class AssistenteIA {
   constructor(provedor) {
     if (!provedor || typeof provedor.solicitar !== "function") {
