@@ -1,6 +1,7 @@
 const CHAVE = "todolab:tarefas";
 const CHAVE_AUDITORIA = "todolab:auditoria";
 const CHAVE_SPRINTS = "todolab:sprints";
+const CHAVE_INTEGRANTES = "todolab:integrantes";
 const STATUS_VALIDOS = ["novo", "em-progresso", "em-revisao", "concluido"];
 const PRIORIDADES_VALIDAS = ["baixa", "media", "média", "alta"];
 
@@ -91,7 +92,9 @@ function executarAlteracao(store, alterar) {
 
   try {
     const resultado = alterar();
-    store.salvar();
+    if (!store.salvar()) {
+      throw new Error("Falha ao salvar alterações das tarefas.");
+    }
     return resultado;
   } catch (erro) {
     for (const { tarefa, valores } of tarefasAnteriores) {
@@ -915,6 +918,56 @@ export class TodoStore {
     return tarefa;
   }
 
+  atribuirResponsaveis(atribuicoes) {
+    if (!Array.isArray(atribuicoes)) {
+      throw new RangeError("As atribuições devem ser informadas em uma lista.");
+    }
+    if (atribuicoes.length === 0) return [];
+
+    const ids = new Set();
+    const tarefasAtribuidas = atribuicoes.map((atribuicao) => {
+      if (
+        !atribuicao ||
+        typeof atribuicao !== "object" ||
+        typeof atribuicao.tarefaId !== "string" ||
+        !atribuicao.tarefaId.trim() ||
+        typeof atribuicao.responsavel !== "string" ||
+        !atribuicao.responsavel.trim()
+      ) {
+        throw new RangeError("Cada atribuição precisa de tarefa e responsável.");
+      }
+      const tarefaId = atribuicao.tarefaId.trim();
+      if (ids.has(tarefaId)) {
+        throw new RangeError("Uma tarefa não pode ser atribuída mais de uma vez.");
+      }
+      ids.add(tarefaId);
+
+      const tarefa = this.tarefas.find((item) => item.id === tarefaId);
+      if (!tarefa) throw new RangeError("Uma tarefa da atribuição não existe.");
+      if (
+        tarefa.status === "concluido" ||
+        tarefa.concluida === true ||
+        (typeof tarefa.responsavel === "string" &&
+          tarefa.responsavel.trim())
+      ) {
+        throw new RangeError(
+          "Uma tarefa concluída ou já atribuída não pode receber esta atribuição.",
+        );
+      }
+      return { tarefa, responsavel: atribuicao.responsavel.trim() };
+    });
+
+    return executarAlteracao(this, () => {
+      for (const { tarefa, responsavel } of tarefasAtribuidas) {
+        tarefa.responsavel = responsavel;
+        this.registrarEvento(tarefa.id, "atribuir_responsavel", {
+          responsavel,
+        });
+      }
+      return tarefasAtribuidas.map(({ tarefa }) => tarefa);
+    });
+  }
+
   editar(id, titulo) {
     if (typeof titulo !== "string") return null;
     const tituloTratado = titulo.trim();
@@ -1671,6 +1724,46 @@ export class GerenciadorDependencias {
   }
 }
 
+function estimarEsforco(classificacao) {
+  const prazo = classificacao.prazoEstimado;
+  if (typeof prazo === "string") {
+    const resultado = prazo
+      .trim()
+      .toLowerCase()
+      .match(/^(\d+(?:[.,]\d+)?)\s*(horas?|h|dias?|d|semanas?)$/);
+    if (resultado) {
+      const quantidade = Number(resultado[1].replace(",", "."));
+      const unidade = resultado[2];
+      const multiplicador = unidade.startsWith("s")
+        ? 40
+        : unidade.startsWith("d")
+          ? 8
+          : 1;
+      if (quantidade > 0) {
+        return Number((quantidade * multiplicador).toFixed(1));
+      }
+    }
+  }
+
+  return (
+    {
+      alta: 8,
+      "média": 5,
+      baixa: 2,
+    }[classificacao.dificuldade] ?? 4
+  );
+}
+
+function pontuacaoTarefa(tarefa, classificacao) {
+  const prioridade =
+    classificacao.prioridade ?? tarefa.prioridade ?? "média";
+  const urgencia = classificacao.urgencia ?? "média";
+  return (
+    ({ alta: 6, "média": 4, media: 4, baixa: 2 }[prioridade] ?? 4) +
+    ({ alta: 3, "média": 2, media: 2, baixa: 1 }[urgencia] ?? 0)
+  );
+}
+
 export class PlanejadorSprintIA {
   constructor(store, provedor = null) {
     if (
@@ -1687,43 +1780,11 @@ export class PlanejadorSprintIA {
   }
 
   _estimarEsforco(classificacao) {
-    const prazo = classificacao.prazoEstimado;
-    if (typeof prazo === "string") {
-      const resultado = prazo
-        .trim()
-        .toLowerCase()
-        .match(/^(\d+(?:[.,]\d+)?)\s*(horas?|h|dias?|d|semanas?)$/);
-      if (resultado) {
-        const quantidade = Number(resultado[1].replace(",", "."));
-        const unidade = resultado[2];
-        const multiplicador = unidade.startsWith("s")
-          ? 40
-          : unidade.startsWith("d")
-            ? 8
-            : 1;
-        if (quantidade > 0) {
-          return Number((quantidade * multiplicador).toFixed(1));
-        }
-      }
-    }
-
-    return (
-      {
-        alta: 8,
-        "média": 5,
-        baixa: 2,
-      }[classificacao.dificuldade] ?? 4
-    );
+    return estimarEsforco(classificacao);
   }
 
   _pontuacao(tarefa, classificacao) {
-    const prioridade =
-      classificacao.prioridade ?? tarefa.prioridade ?? "média";
-    const urgencia = classificacao.urgencia ?? "média";
-    return (
-      ({ alta: 6, "média": 4, media: 4, baixa: 2 }[prioridade] ?? 4) +
-      ({ alta: 3, "média": 2, media: 2, baixa: 1 }[urgencia] ?? 0)
-    );
+    return pontuacaoTarefa(tarefa, classificacao);
   }
 
   _copiarPlanejamento(planejamento) {
@@ -2067,6 +2128,317 @@ export class PlanejadorSprintIA {
     const planejamento = this.planejamentos.get(planejamentoId);
     if (!planejamento || planejamento.status !== "pendente") {
       throw new RangeError("O planejamento não está pendente de decisão.");
+    }
+    planejamento.status = "rejeitado";
+    return this._copiarPlanejamento(planejamento);
+  }
+}
+
+export class DistribuidorTarefas {
+  constructor(store, provedor = null) {
+    if (
+      !store ||
+      typeof store.listar !== "function" ||
+      typeof store.atribuirResponsaveis !== "function"
+    ) {
+      throw new TypeError("Um TodoStore válido é obrigatório.");
+    }
+    this.store = store;
+    this.classificador = new ClassificadorIA(store, provedor);
+    this.integrantes = this._carregarIntegrantes();
+    this.planejamentos = new Map();
+  }
+
+  _carregarIntegrantes() {
+    if (!this.store.armazenamento) return [];
+    try {
+      const bruto = this.store.armazenamento.getItem(CHAVE_INTEGRANTES);
+      if (!bruto) return [];
+      const integrantes = JSON.parse(bruto);
+      if (!Array.isArray(integrantes)) return [];
+      const vistos = new Set();
+      return integrantes
+        .filter((nome) => typeof nome === "string" && nome.trim())
+        .map((nome) => nome.trim())
+        .filter((nome) => {
+          const chave = nome.toLowerCase();
+          if (vistos.has(chave)) return false;
+          vistos.add(chave);
+          return true;
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  _salvarIntegrantes(integrantes) {
+    if (!this.store.armazenamento) return;
+    try {
+      this.store.armazenamento.setItem(
+        CHAVE_INTEGRANTES,
+        JSON.stringify(integrantes),
+      );
+    } catch {
+      throw new Error("Falha ao salvar integrantes.");
+    }
+  }
+
+  listarIntegrantes() {
+    return [...this.integrantes];
+  }
+
+  adicionarIntegrante(nome) {
+    if (typeof nome !== "string" || !nome.trim()) return null;
+    const nomeTratado = nome.trim();
+    if (
+      this.integrantes.some(
+        (integrante) =>
+          integrante.toLowerCase() === nomeTratado.toLowerCase(),
+      )
+    ) {
+      throw new RangeError("Este integrante já foi cadastrado.");
+    }
+
+    const novosIntegrantes = [...this.integrantes, nomeTratado];
+    this._salvarIntegrantes(novosIntegrantes);
+    this.integrantes = novosIntegrantes;
+    for (const planejamento of this.planejamentos.values()) {
+      if (planejamento.status === "pendente") {
+        planejamento.status = "substituido";
+      }
+    }
+    return nomeTratado;
+  }
+
+  _copiarPlanejamento(planejamento) {
+    return {
+      ...planejamento,
+      integrantes: [...planejamento.integrantes],
+      cargasBase: planejamento.cargasBase.map((carga) => ({ ...carga })),
+      cargasEstimadas: planejamento.cargasEstimadas.map((carga) => ({
+        ...carga,
+      })),
+      tarefasSugeridas: planejamento.tarefasSugeridas.map((tarefa) => ({
+        ...tarefa,
+      })),
+    };
+  }
+
+  obterPlanejamento(planejamentoId) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    return planejamento ? this._copiarPlanejamento(planejamento) : null;
+  }
+
+  _atualizarCargas(planejamento) {
+    const cargas = new Map(
+      planejamento.cargasBase.map(({ integrante, horas }) => [
+        integrante,
+        horas,
+      ]),
+    );
+    for (const sugestao of planejamento.tarefasSugeridas) {
+      cargas.set(
+        sugestao.responsavel,
+        cargas.get(sugestao.responsavel) + sugestao.estimativaHoras,
+      );
+    }
+    planejamento.cargasEstimadas = planejamento.integrantes.map(
+      (integrante) => ({
+        integrante,
+        horas: Number(cargas.get(integrante).toFixed(1)),
+      }),
+    );
+  }
+
+  async sugerirDistribuicao() {
+    const integrantes = this.listarIntegrantes();
+    if (integrantes.length === 0) {
+      throw new RangeError("Cadastre ao menos um integrante da equipe.");
+    }
+
+    const tarefasAtivas = this.store.listar().filter(
+      (tarefa) =>
+        STATUS_VALIDOS.includes(tarefa.status) &&
+        tarefa.status !== "concluido" &&
+        tarefa.concluida !== true,
+    );
+    const analisadas = await Promise.all(
+      tarefasAtivas.map(async (tarefa, ordem) => {
+        const classificacao = await this.classificador.analisar(tarefa);
+        return {
+          tarefa,
+          ordem,
+          classificacao,
+          estimativaHoras: estimarEsforco(classificacao),
+          pontuacao: pontuacaoTarefa(tarefa, classificacao),
+        };
+      }),
+    );
+
+    const nomePorChave = new Map(
+      integrantes.map((integrante) => [
+        integrante.toLowerCase(),
+        integrante,
+      ]),
+    );
+    const cargas = new Map(integrantes.map((integrante) => [integrante, 0]));
+    const candidatas = [];
+    for (const item of analisadas) {
+      const responsavel =
+        typeof item.tarefa.responsavel === "string"
+          ? item.tarefa.responsavel.trim()
+          : "";
+      if (!responsavel) {
+        candidatas.push(item);
+        continue;
+      }
+      const integrante = nomePorChave.get(responsavel.toLowerCase());
+      if (integrante) {
+        cargas.set(
+          integrante,
+          cargas.get(integrante) + item.estimativaHoras,
+        );
+      }
+    }
+
+    const cargasBase = integrantes.map((integrante) => ({
+      integrante,
+      horas: Number(cargas.get(integrante).toFixed(1)),
+    }));
+    candidatas.sort(
+      (a, b) =>
+        b.pontuacao - a.pontuacao ||
+        b.estimativaHoras - a.estimativaHoras ||
+        a.ordem - b.ordem,
+    );
+
+    const tarefasSugeridas = [];
+    for (const item of candidatas) {
+      const integrante = integrantes.reduce((menosCarregado, atual) =>
+        cargas.get(atual) < cargas.get(menosCarregado) ? atual : menosCarregado,
+      );
+      const cargaAntes = Number(cargas.get(integrante).toFixed(1));
+      const prioridade =
+        item.classificacao.prioridade ?? item.tarefa.prioridade ?? "média";
+      const dificuldade =
+        item.classificacao.dificuldade ?? "não informada";
+      tarefasSugeridas.push({
+        tarefaId: item.tarefa.id,
+        titulo: item.tarefa.titulo,
+        responsavel: integrante,
+        prioridade,
+        dificuldade,
+        estimativaHoras: item.estimativaHoras,
+        justificativa:
+          `Sugestão para equilibrar a carga; prioridade ${prioridade}, ` +
+          `dificuldade ${dificuldade}, esforço estimado em ${item.estimativaHoras}h ` +
+          `e carga atual de ${cargaAntes}h.`,
+      });
+      cargas.set(
+        integrante,
+        cargas.get(integrante) + item.estimativaHoras,
+      );
+    }
+
+    for (const anterior of this.planejamentos.values()) {
+      if (anterior.status === "pendente") anterior.status = "substituido";
+    }
+    const arredondar = (valor) => Number(valor.toFixed(1));
+    const esforcoTotal = arredondar(
+      tarefasSugeridas.reduce(
+        (total, tarefa) => total + tarefa.estimativaHoras,
+        0,
+      ),
+    );
+    const planejamento = {
+      id:
+        globalThis.crypto?.randomUUID?.() ??
+        `${Date.now()}-${Math.random()}`,
+      status: "pendente",
+      integrantes,
+      cargasBase,
+      cargasEstimadas: integrantes.map((integrante) => ({
+        integrante,
+        horas: arredondar(cargas.get(integrante)),
+      })),
+      tarefasSugeridas,
+      estimativa: true,
+      resumo:
+        tarefasSugeridas.length === 0
+          ? "Não há tarefas pendentes sem responsável para distribuir."
+          : `${tarefasSugeridas.length} tarefa(s) recomendada(s). Esforço estimado: ${esforcoTotal}h.`,
+    };
+    this.planejamentos.set(planejamento.id, planejamento);
+    return this._copiarPlanejamento(planejamento);
+  }
+
+  modificarSugestao(planejamentoId, tarefaId, responsavel) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    if (!planejamento || planejamento.status !== "pendente") {
+      throw new RangeError("A sugestão não está pendente de revisão.");
+    }
+    if (typeof responsavel !== "string" || !responsavel.trim()) {
+      throw new RangeError("Informe um integrante para a tarefa.");
+    }
+    const integrante = planejamento.integrantes.find(
+      (nome) => nome.toLowerCase() === responsavel.trim().toLowerCase(),
+    );
+    if (!integrante) {
+      throw new RangeError("O responsável deve pertencer à equipe cadastrada.");
+    }
+    const sugestao = planejamento.tarefasSugeridas.find(
+      (tarefa) => tarefa.tarefaId === tarefaId,
+    );
+    if (!sugestao) {
+      throw new RangeError("A tarefa não pertence a esta sugestão.");
+    }
+    sugestao.responsavel = integrante;
+    sugestao.justificativa =
+      `Distribuição ajustada manualmente para ${integrante}; ` +
+      `esforço estimado em ${sugestao.estimativaHoras}h.`;
+    this._atualizarCargas(planejamento);
+    return this._copiarPlanejamento(planejamento);
+  }
+
+  aprovarSugestao(planejamentoId) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    if (!planejamento || planejamento.status !== "pendente") {
+      throw new RangeError("A sugestão não está pendente de aprovação.");
+    }
+    const integrantesAtuais = new Set(
+      this.integrantes.map((nome) => nome.toLowerCase()),
+    );
+    const tarefas = new Map(this.store.listar().map((tarefa) => [tarefa.id, tarefa]));
+    for (const sugestao of planejamento.tarefasSugeridas) {
+      const tarefa = tarefas.get(sugestao.tarefaId);
+      if (
+        !tarefa ||
+        !["novo", "em-progresso", "em-revisao"].includes(tarefa.status) ||
+        tarefa.concluida === true ||
+        (typeof tarefa.responsavel === "string" &&
+          tarefa.responsavel.trim()) ||
+        !integrantesAtuais.has(sugestao.responsavel.toLowerCase())
+      ) {
+        throw new RangeError(
+          "As tarefas ou integrantes mudaram; gere novas sugestões antes de aprovar.",
+        );
+      }
+    }
+
+    this.store.atribuirResponsaveis(
+      planejamento.tarefasSugeridas.map((sugestao) => ({
+        tarefaId: sugestao.tarefaId,
+        responsavel: sugestao.responsavel,
+      })),
+    );
+    planejamento.status = "aprovado";
+    return this._copiarPlanejamento(planejamento);
+  }
+
+  rejeitarSugestao(planejamentoId) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    if (!planejamento || planejamento.status !== "pendente") {
+      throw new RangeError("A sugestão não está pendente de decisão.");
     }
     planejamento.status = "rejeitado";
     return this._copiarPlanejamento(planejamento);

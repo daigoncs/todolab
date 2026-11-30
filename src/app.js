@@ -1,8 +1,14 @@
-import { PlanejadorSprintIA, TodoStore } from "./store.js";
+import {
+  DistribuidorTarefas,
+  PlanejadorSprintIA,
+  TodoStore,
+} from "./store.js";
 
 const store = new TodoStore();
 const planejadorSprints = new PlanejadorSprintIA(store);
+const distribuidorTarefas = new DistribuidorTarefas(store);
 const planejamentoAtualPorSprint = new Map();
+let distribuicaoAtualId = null;
 const form = document.querySelector("#todo-form");
 const input = document.querySelector("#todo-input");
 const priorityInput = document.querySelector("#todo-priority");
@@ -59,6 +65,47 @@ const sprintList = document.createElement("div");
 sprintList.className = "sprint-list";
 sprintSection.append(sprintForm, sprintFeedback, sprintList);
 form.after(sprintSection);
+
+const distribuicaoSection = document.createElement("section");
+distribuicaoSection.className = "task-distribution";
+const distribuicaoHeading = document.createElement("h2");
+distribuicaoHeading.textContent = "Distribuição de tarefas";
+
+const integrantesForm = document.createElement("form");
+integrantesForm.setAttribute("aria-label", "Cadastrar integrante");
+const integranteLabel = document.createElement("label");
+integranteLabel.textContent = "Integrante";
+const integranteInput = document.createElement("input");
+integranteInput.name = "integrante";
+integranteInput.type = "text";
+integranteInput.required = true;
+integranteLabel.append(integranteInput);
+const adicionarIntegrante = document.createElement("button");
+adicionarIntegrante.type = "submit";
+adicionarIntegrante.textContent = "Adicionar integrante";
+integrantesForm.append(integranteLabel, adicionarIntegrante);
+
+const integrantesList = document.createElement("ul");
+integrantesList.setAttribute("aria-label", "Integrantes cadastrados");
+const distribuicaoFeedback = document.createElement("p");
+distribuicaoFeedback.setAttribute("role", "status");
+const gerarDistribuicao = document.createElement("button");
+gerarDistribuicao.type = "button";
+gerarDistribuicao.textContent = "Gerar sugestões";
+const distribuicaoResultado = document.createElement("section");
+distribuicaoResultado.setAttribute(
+  "aria-label",
+  "Sugestões de distribuição",
+);
+distribuicaoSection.append(
+  distribuicaoHeading,
+  integrantesForm,
+  integrantesList,
+  gerarDistribuicao,
+  distribuicaoFeedback,
+  distribuicaoResultado,
+);
+sprintSection.after(distribuicaoSection);
 
 function criarBotaoSprint(rotulo, aoClicar) {
   const botao = document.createElement("button");
@@ -309,6 +356,116 @@ function renderSprints() {
   }
 }
 
+function renderDistribuicao() {
+  integrantesList.replaceChildren();
+  for (const integrante of distribuidorTarefas.listarIntegrantes()) {
+    const item = document.createElement("li");
+    item.textContent = integrante;
+    integrantesList.append(item);
+  }
+
+  distribuicaoResultado.replaceChildren();
+  const planejamento = distribuicaoAtualId
+    ? distribuidorTarefas.obterPlanejamento(distribuicaoAtualId)
+    : null;
+  if (!planejamento) return;
+
+  const resumo = document.createElement("p");
+  resumo.textContent = planejamento.resumo;
+  const estado = document.createElement("p");
+  estado.textContent = `Estado da sugestão: ${planejamento.status}`;
+  distribuicaoResultado.append(resumo, estado);
+
+  const cargaHeading = document.createElement("h3");
+  cargaHeading.textContent = "Carga estimada por integrante";
+  const cargas = document.createElement("ul");
+  for (const carga of planejamento.cargasEstimadas) {
+    const item = document.createElement("li");
+    item.textContent = `${carga.integrante}: ${carga.horas}h`;
+    cargas.append(item);
+  }
+  distribuicaoResultado.append(cargaHeading, cargas);
+
+  const sugestoes = document.createElement("ul");
+  for (const sugestao of planejamento.tarefasSugeridas) {
+    const item = document.createElement("li");
+    const titulo = document.createElement("strong");
+    titulo.textContent = sugestao.titulo;
+    const justificativa = document.createElement("p");
+    justificativa.textContent = `${sugestao.justificativa} (estimativa)`;
+    item.append(titulo, justificativa);
+
+    if (planejamento.status === "pendente") {
+      const responsavelLabel = document.createElement("label");
+      responsavelLabel.textContent = "Responsável sugerido";
+      const responsavelSelect = document.createElement("select");
+      responsavelSelect.setAttribute(
+        "aria-label",
+        `Responsável sugerido para ${sugestao.titulo}`,
+      );
+      for (const integrante of planejamento.integrantes) {
+        const opcao = document.createElement("option");
+        opcao.value = integrante;
+        opcao.textContent = integrante;
+        responsavelSelect.append(opcao);
+      }
+      responsavelSelect.value = sugestao.responsavel;
+      responsavelSelect.addEventListener("change", () => {
+        try {
+          distribuidorTarefas.modificarSugestao(
+            planejamento.id,
+            sugestao.tarefaId,
+            responsavelSelect.value,
+          );
+          renderDistribuicao();
+        } catch (erro) {
+          distribuicaoFeedback.textContent =
+            erro instanceof Error
+              ? erro.message
+              : "Não foi possível modificar a sugestão.";
+        }
+      });
+      responsavelLabel.append(responsavelSelect);
+      item.append(responsavelLabel);
+    }
+
+    sugestoes.append(item);
+  }
+  distribuicaoResultado.append(sugestoes);
+
+  if (planejamento.status === "pendente") {
+    distribuicaoResultado.append(
+      criarBotaoSprint("Aprovar distribuição", () => {
+        try {
+          const aprovado = distribuidorTarefas.aprovarSugestao(
+            planejamento.id,
+          );
+          distribuicaoFeedback.textContent =
+            `${aprovado.tarefasSugeridas.length} atribuição(ões) aprovada(s).`;
+          render();
+        } catch (erro) {
+          distribuicaoFeedback.textContent =
+            erro instanceof Error
+              ? erro.message
+              : "Não foi possível aprovar a distribuição.";
+        }
+      }),
+      criarBotaoSprint("Rejeitar distribuição", () => {
+        try {
+          distribuidorTarefas.rejeitarSugestao(planejamento.id);
+          distribuicaoFeedback.textContent = "Sugestões rejeitadas.";
+          renderDistribuicao();
+        } catch (erro) {
+          distribuicaoFeedback.textContent =
+            erro instanceof Error
+              ? erro.message
+              : "Não foi possível rejeitar as sugestões.";
+        }
+      }),
+    );
+  }
+}
+
 function render() {
   const todasAsTarefas = store.listar();
   const tarefas = store.filtrar(filtroAtual);
@@ -408,6 +565,13 @@ function render() {
       meta.append(deadline);
     }
 
+    if (tarefa.responsavel) {
+      const responsavel = document.createElement("span");
+      responsavel.className = "todo__assignee";
+      responsavel.textContent = `Responsável: ${tarefa.responsavel}`;
+      meta.append(responsavel);
+    }
+
     if (store.estaAtrasada(tarefa)) {
       const overdue = document.createElement("span");
       overdue.className = "todo__overdue";
@@ -443,6 +607,7 @@ function render() {
   }
 
   renderSprints();
+  renderDistribuicao();
 }
 
 toggleAll.addEventListener("change", () => {
@@ -510,6 +675,44 @@ sprintForm.addEventListener("submit", (event) => {
   sprintFeedback.textContent = `Sprint "${sprint.nome}" criada.`;
   sprintForm.reset();
   renderSprints();
+});
+
+integrantesForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  try {
+    const integrante = distribuidorTarefas.adicionarIntegrante(
+      integranteInput.value,
+    );
+    if (!integrante) {
+      distribuicaoFeedback.textContent = "Informe o nome do integrante.";
+      integranteInput.focus();
+      return;
+    }
+    distribuicaoAtualId = null;
+    distribuicaoFeedback.textContent = `Integrante "${integrante}" cadastrado.`;
+    integrantesForm.reset();
+    renderDistribuicao();
+  } catch (erro) {
+    distribuicaoFeedback.textContent =
+      erro instanceof Error
+        ? erro.message
+        : "Não foi possível cadastrar o integrante.";
+  }
+});
+
+gerarDistribuicao.addEventListener("click", async () => {
+  try {
+    const planejamento =
+      await distribuidorTarefas.sugerirDistribuicao();
+    distribuicaoAtualId = planejamento.id;
+    distribuicaoFeedback.textContent = planejamento.resumo;
+    renderDistribuicao();
+  } catch (erro) {
+    distribuicaoFeedback.textContent =
+      erro instanceof Error
+        ? erro.message
+        : "Não foi possível gerar sugestões de distribuição.";
+  }
 });
 
 render();
