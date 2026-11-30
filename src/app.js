@@ -415,6 +415,19 @@ function render() {
       meta.append(overdue);
     }
 
+    const risco = store.analisarRiscoAtraso(tarefa);
+    if (risco && (risco.alerta || !risco.dadosSuficientes)) {
+      const avisoRisco = document.createElement("span");
+      avisoRisco.className = `todo__risk todo__risk--${risco.nivelRisco}`;
+      if (risco.alerta) avisoRisco.setAttribute("role", "alert");
+      const nivelLegivel =
+        risco.nivelRisco === "medio" ? "médio" : risco.nivelRisco;
+      avisoRisco.textContent = risco.alerta
+        ? `Risco ${nivelLegivel} (estimativa, não certeza): ${risco.fatores.join("; ")}.`
+        : `Risco não avaliado: ${risco.fatores.join("; ")}`;
+      meta.append(avisoRisco);
+    }
+
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "remove";

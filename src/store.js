@@ -46,6 +46,18 @@ function normalizarPrazo(prazo) {
   return valor;
 }
 
+function normalizarDataAnalise(data) {
+  if (data === undefined) return new Date().toISOString().slice(0, 10);
+  if (data instanceof Date && !Number.isNaN(data.getTime())) {
+    return data.toISOString().slice(0, 10);
+  }
+  const dataNormalizada = normalizarPrazo(data);
+  if (dataNormalizada === null) {
+    throw new RangeError("A data da análise deve ser uma data válida.");
+  }
+  return dataNormalizada;
+}
+
 function criarTarefa(titulo, prioridade = "média", prazo = null) {
   if (
     prioridade &&
@@ -1032,6 +1044,104 @@ export class TodoStore {
       hojeISO = `${ano}-${mes}-${dia}`;
     }
     return normalizarPrazo(tarefa.prazo) !== null && tarefa.prazo < hojeISO;
+  }
+
+  analisarRiscoAtraso(tarefaOuId, hoje) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.tarefas.find((item) => item.id === tarefaOuId)
+        : tarefaOuId;
+    if (!tarefa || typeof tarefa !== "object") return null;
+
+    const dataAnalise = normalizarDataAnalise(hoje);
+    const concluida =
+      tarefa.concluida === true || tarefa.status === "concluido";
+    if (concluida) {
+      return {
+        tarefaId: tarefa.id,
+        nivelRisco: "baixo",
+        alerta: false,
+        dadosSuficientes: true,
+        estimativa: true,
+        fatores: [],
+      };
+    }
+
+    const prazo = normalizarPrazo(tarefa.prazo);
+    const bloqueadorasPendentes = this.listarBloqueadoras(tarefa).filter(
+      (bloqueadora) =>
+        bloqueadora.concluida !== true && bloqueadora.status !== "concluido",
+    );
+    const fatores = [];
+    let nivelRisco = "baixo";
+
+    if (bloqueadorasPendentes.length > 0) {
+      fatores.push(
+        bloqueadorasPendentes.length === 1
+          ? "Uma dependência ainda não concluída."
+          : `${bloqueadorasPendentes.length} dependências ainda não concluídas.`,
+      );
+      nivelRisco = "alto";
+    }
+
+    if (!prazo && fatores.length === 0) {
+      return {
+        tarefaId: tarefa.id,
+        nivelRisco: "indeterminado",
+        alerta: false,
+        dadosSuficientes: false,
+        estimativa: true,
+        fatores: ["Prazo não informado ou inválido."],
+      };
+    }
+
+    if (prazo) {
+      const diasRestantes =
+        (Date.parse(`${prazo}T00:00:00Z`) -
+          Date.parse(`${dataAnalise}T00:00:00Z`)) /
+        86400000;
+      const progressoInformado =
+        typeof tarefa.progresso === "number" &&
+        Number.isFinite(tarefa.progresso) &&
+        tarefa.progresso >= 0 &&
+        tarefa.progresso <= 100;
+      const andamentoInsuficiente =
+        tarefa.status === "novo" ||
+        (progressoInformado && tarefa.progresso <= 50);
+
+      if (diasRestantes < 0) {
+        fatores.push("Prazo vencido.");
+        nivelRisco = "alto";
+      } else if (diasRestantes <= 3 && andamentoInsuficiente) {
+        fatores.push("Prazo em até 3 dias com andamento insuficiente.");
+        nivelRisco = "alto";
+      } else if (diasRestantes <= 7 && andamentoInsuficiente) {
+        fatores.push("Prazo em até 7 dias com andamento insuficiente.");
+        if (nivelRisco !== "alto") nivelRisco = "medio";
+      }
+
+      if (
+        diasRestantes >= 0 &&
+        diasRestantes <= 7 &&
+        tarefa.prioridade === "alta"
+      ) {
+        fatores.push("Tarefa de alta prioridade próxima do prazo.");
+        if (nivelRisco === "baixo") nivelRisco = "medio";
+      }
+    }
+
+    if (fatores.length === 0 && prazo) {
+      fatores.push("Nenhum fator de risco identificado.");
+    }
+
+    return {
+      tarefaId: tarefa.id,
+      nivelRisco,
+      alerta: nivelRisco === "medio" || nivelRisco === "alto",
+      dadosSuficientes: true,
+      estimativa: true,
+      fatores,
+    };
   }
 
   carregarAuditoria() {
