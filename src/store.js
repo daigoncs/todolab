@@ -710,6 +710,38 @@ export class TodoStore {
     return sprint;
   }
 
+  adicionarTarefasASprint(sprintId, tarefaIds) {
+    const sprint = this.sprints.find((item) => item.id === sprintId);
+    if (
+      !sprint ||
+      sprint.status !== "ativa" ||
+      !Array.isArray(tarefaIds) ||
+      tarefaIds.some(
+        (tarefaId) =>
+          typeof tarefaId !== "string" ||
+          !this.tarefas.some((tarefa) => tarefa.id === tarefaId),
+      )
+    ) {
+      return null;
+    }
+
+    const novasTarefas = [
+      ...new Set(tarefaIds.filter((id) => !sprint.tarefaIds.includes(id))),
+    ].map((id) => this.tarefas.find((tarefa) => tarefa.id === id));
+    if (novasTarefas.length === 0) return sprint;
+
+    const quantidadeIdsAnterior = sprint.tarefaIds.length;
+    const quantidadeHistoricoAnterior = sprint.tarefasHistoricas.length;
+    sprint.tarefaIds.push(...novasTarefas.map((tarefa) => tarefa.id));
+    sprint.tarefasHistoricas.push(...novasTarefas.map(copiarTarefa));
+    if (!this.salvarSprints()) {
+      sprint.tarefaIds.length = quantidadeIdsAnterior;
+      sprint.tarefasHistoricas.length = quantidadeHistoricoAnterior;
+      throw new Error("Falha ao vincular tarefas à Sprint.");
+    }
+    return sprint;
+  }
+
   removerTarefaDaSprint(sprintId, tarefaId) {
     const sprint = this.sprints.find((item) => item.id === sprintId);
     if (!sprint || sprint.status !== "ativa") return null;
@@ -1528,59 +1560,406 @@ export class GerenciadorDependencias {
     this.store = store;
   }
 
-  sugerir(bloqueadaId, bloqueadoraId) {
+export class PlanejadorSprintIA {
+  constructor(store, provedor = null) {
     if (
-      typeof bloqueadaId !== "string" ||
-      !bloqueadaId.trim() ||
-      typeof bloqueadoraId !== "string" ||
-      !bloqueadoraId.trim()
+      !store ||
+      typeof store.listar !== "function" ||
+      typeof store.listarSprints !== "function" ||
+      typeof store.adicionarTarefasASprint !== "function"
     ) {
-      throw new RangeError(
-        "Os dados da sugestão de dependência estão incompletos.",
-      );
+      throw new TypeError("Um TodoStore válido é obrigatório.");
     }
-    const bloqueada = this.store.tarefas.find(
-      (tarefa) => tarefa.id === bloqueadaId.trim(),
+    this.store = store;
+    this.classificador = new ClassificadorIA(store, provedor);
+    this.planejamentos = new Map();
+  }
+
+  _estimarEsforco(classificacao) {
+    const prazo = classificacao.prazoEstimado;
+    if (typeof prazo === "string") {
+      const resultado = prazo
+        .trim()
+        .toLowerCase()
+        .match(/^(\d+(?:[.,]\d+)?)\s*(horas?|h|dias?|d|semanas?)$/);
+      if (resultado) {
+        const quantidade = Number(resultado[1].replace(",", "."));
+        const unidade = resultado[2];
+        const multiplicador = unidade.startsWith("s")
+          ? 40
+          : unidade.startsWith("d")
+            ? 8
+            : 1;
+        if (quantidade > 0) {
+          return Number((quantidade * multiplicador).toFixed(1));
+        }
+      }
+    }
+
+    return (
+      {
+        alta: 8,
+        "média": 5,
+        baixa: 2,
+      }[classificacao.dificuldade] ?? 4
     );
-    const bloqueadora = this.store.tarefas.find(
-      (tarefa) => tarefa.id === bloqueadoraId.trim(),
+  }
+
+  _pontuacao(tarefa, classificacao) {
+    const prioridade =
+      classificacao.prioridade ?? tarefa.prioridade ?? "média";
+    const urgencia = classificacao.urgencia ?? "média";
+    return (
+      ({ alta: 6, "média": 4, media: 4, baixa: 2 }[prioridade] ?? 4) +
+      ({ alta: 3, "média": 2, media: 2, baixa: 1 }[urgencia] ?? 0)
     );
-    if (!bloqueada || !bloqueadora) {
-      throw new RangeError("Uma das tarefas sugeridas não existe.");
-    }
-    if (bloqueada.id === bloqueadora.id) {
-      throw new RangeError("Uma tarefa não pode depender de si mesma.");
-    }
+  }
+
+  _copiarPlanejamento(planejamento) {
     return {
-      tipo: "dependencia",
-      bloqueadaId: bloqueada.id,
-      bloqueadoraId: bloqueadora.id,
-      status: "pendente",
+      ...planejamento,
+      tarefasSugeridas: planejamento.tarefasSugeridas.map((tarefa) => ({
+        ...tarefa,
+        dependencias: [...tarefa.dependencias],
+      })),
+      tarefasNaoSugeridas: planejamento.tarefasNaoSugeridas.map((tarefa) => ({
+        ...tarefa,
+      })),
     };
   }
 
-  aceitar(sugestao) {
-    if (!sugestao || sugestao.tipo !== "dependencia") {
-      throw new RangeError("Sugestão de dependência inválida.");
+  obterPlanejamento(planejamentoId) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    return planejamento ? this._copiarPlanejamento(planejamento) : null;
+  }
+
+  async analisarSprint(sprintId, capacidadeHoras) {
+    if (typeof sprintId !== "string" || !sprintId.trim()) {
+      throw new RangeError("A Sprint a ser planejada deve ser identificada.");
     }
-    const tarefa = this.store.criarDependencia(
-      sugestao.bloqueadaId,
-      sugestao.bloqueadoraId,
+    if (
+      typeof capacidadeHoras !== "number" ||
+      !Number.isFinite(capacidadeHoras) ||
+      capacidadeHoras <= 0
+    ) {
+      throw new RangeError("A capacidade da equipe deve ser maior que zero.");
+    }
+
+    const sprints = this.store.listarSprints();
+    const sprint = sprints.find((item) => item.id === sprintId);
+    if (!sprint || sprint.status !== "ativa") {
+      throw new RangeError("A Sprint informada não está disponível.");
+    }
+
+    const tarefas = this.store.listar();
+    const tarefasPorId = new Map(tarefas.map((tarefa) => [tarefa.id, tarefa]));
+    const idsDaSprint = new Set(sprint.tarefaIds);
+    const idsAlocados = new Set(
+      sprints
+        .filter((item) => item.status === "ativa" && item.id !== sprintId)
+        .flatMap((item) => item.tarefaIds),
     );
-    return { ...sugestao, status: "aceita", tarefaId: tarefa.id };
+    const tarefasExistentes = this.store.listarTarefasDaSprint(sprintId) ?? [];
+    const idPorTitulo = new Map();
+    const titulosAmbiguos = new Set();
+    for (const tarefa of [...tarefas, ...tarefasExistentes]) {
+      const titulo = tarefa.titulo.trim().toLowerCase();
+      if (idPorTitulo.has(titulo) && idPorTitulo.get(titulo) !== tarefa.id) {
+        idPorTitulo.delete(titulo);
+        titulosAmbiguos.add(titulo);
+      } else if (!titulosAmbiguos.has(titulo)) {
+        idPorTitulo.set(titulo, tarefa.id);
+      }
+    }
+    const candidatos = tarefas.filter(
+      (tarefa) =>
+        tarefa.status === "novo" &&
+        tarefa.concluida !== true &&
+        !idsDaSprint.has(tarefa.id) &&
+        !idsAlocados.has(tarefa.id),
+    );
+    const classificacoes = new Map();
+    for (const tarefa of [...tarefasExistentes, ...candidatos]) {
+      if (!classificacoes.has(tarefa.id)) {
+        classificacoes.set(tarefa.id, await this.classificador.analisar(tarefa));
+      }
+    }
+
+    const tarefasExistentesPlanejadas = tarefasExistentes.map((tarefa) => {
+      const classificacao = classificacoes.get(tarefa.id);
+      return {
+        tarefa,
+        classificacao,
+        esforco: this._estimarEsforco(classificacao),
+      };
+    });
+    const esforcoExistente = tarefasExistentesPlanejadas.reduce(
+      (total, item) => total + item.esforco,
+      0,
+    );
+    const candidatosOrdenados = candidatos
+      .map((tarefa, ordem) => ({
+        tarefa,
+        ordem,
+        classificacao: classificacoes.get(tarefa.id),
+        dependencias: classificacoes
+          .get(tarefa.id)
+          .dependencias.map(
+            (dependencia) =>
+              (tarefasPorId.has(dependencia) ||
+              tarefasExistentes.some((item) => item.id === dependencia)
+                ? dependencia
+                : idPorTitulo.get(dependencia.trim().toLowerCase())) ??
+              dependencia,
+          ),
+      }))
+      .sort(
+        (a, b) =>
+          this._pontuacao(b.tarefa, b.classificacao) -
+            this._pontuacao(a.tarefa, a.classificacao) ||
+          a.ordem - b.ordem,
+      );
+    const idsCandidatos = new Set(
+      candidatosOrdenados.map(({ tarefa }) => tarefa.id),
+    );
+    const idsConcluidos = new Set(
+      tarefas
+        .filter(
+          (tarefa) =>
+            tarefa.status === "concluido" || tarefa.concluida === true,
+        )
+        .map((tarefa) => tarefa.id),
+    );
+    const pendentes = [...candidatosOrdenados];
+    const idsSelecionados = new Set(idsDaSprint);
+    const idsRejeitados = new Map();
+    const tarefasSugeridas = [];
+    const tarefasNaoSugeridas = [];
+    let esforcoSugerido = 0;
+
+    while (pendentes.length > 0) {
+      let houveProgresso = false;
+      for (let indice = 0; indice < pendentes.length; ) {
+        const item = pendentes[indice];
+        const dependencias = item.dependencias;
+        const naoAtendidas = dependencias.filter(
+          (id) => !idsSelecionados.has(id) && !idsConcluidos.has(id),
+        );
+        const dependenciaRecusada = naoAtendidas.find((id) =>
+          idsRejeitados.has(id),
+        );
+        if (dependenciaRecusada) {
+          tarefasNaoSugeridas.push({
+            tarefaId: item.tarefa.id,
+            titulo: item.tarefa.titulo,
+            justificativa: `Pré-requisito não recomendado: ${idsRejeitados.get(dependenciaRecusada)}.`,
+          });
+          idsRejeitados.set(
+            item.tarefa.id,
+            `o pré-requisito ${dependenciaRecusada} não foi incluído`,
+          );
+          pendentes.splice(indice, 1);
+          houveProgresso = true;
+          continue;
+        }
+        const dependenciaIndisponivel = naoAtendidas.find(
+          (id) => !idsCandidatos.has(id),
+        );
+        if (dependenciaIndisponivel) {
+          tarefasNaoSugeridas.push({
+            tarefaId: item.tarefa.id,
+            titulo: item.tarefa.titulo,
+            justificativa: `Pré-requisito indisponível: ${dependenciaIndisponivel}.`,
+          });
+          idsRejeitados.set(item.tarefa.id, "o pré-requisito não está disponível");
+          pendentes.splice(indice, 1);
+          houveProgresso = true;
+          continue;
+        }
+        if (naoAtendidas.length > 0) {
+          indice += 1;
+          continue;
+        }
+
+        const esforco = this._estimarEsforco(item.classificacao);
+        const esforcoTotal = esforcoExistente + esforcoSugerido + esforco;
+        if (esforcoTotal > capacidadeHoras) {
+          tarefasNaoSugeridas.push({
+            tarefaId: item.tarefa.id,
+            titulo: item.tarefa.titulo,
+            justificativa: `A estimativa de ${esforco}h excederia a capacidade de ${capacidadeHoras}h.`,
+          });
+          idsRejeitados.set(
+            item.tarefa.id,
+            `a estimativa de ${esforco}h excederia a capacidade`,
+          );
+        } else {
+          const prioridade =
+            item.classificacao.prioridade ?? item.tarefa.prioridade ?? "média";
+          const dificuldade =
+            item.classificacao.dificuldade ?? "não informada";
+          const nomesDependencias = dependencias
+            .map(
+              (id) =>
+                tarefasPorId.get(id)?.titulo ??
+                tarefasExistentes.find((tarefa) => tarefa.id === id)?.titulo,
+            )
+            .filter(Boolean);
+          const motivos = [
+            `prioridade ${prioridade}`,
+            `dificuldade ${dificuldade}`,
+            `esforço estimado em ${esforco}h`,
+          ];
+          if (nomesDependencias.length > 0) {
+            motivos.push(
+              `pré-requisitos atendidos: ${nomesDependencias.join(", ")}`,
+            );
+          }
+          tarefasSugeridas.push({
+            tarefaId: item.tarefa.id,
+            titulo: item.tarefa.titulo,
+            prioridade,
+            dificuldade: item.classificacao.dificuldade,
+            dependencias: [...dependencias],
+            estimativaHoras: esforco,
+            estimativa: true,
+            justificativa: `Recomendada por ${motivos.join("; ")}.`,
+          });
+          idsSelecionados.add(item.tarefa.id);
+          esforcoSugerido += esforco;
+        }
+        pendentes.splice(indice, 1);
+        houveProgresso = true;
+      }
+
+      if (!houveProgresso) {
+        for (const item of pendentes) {
+          tarefasNaoSugeridas.push({
+            tarefaId: item.tarefa.id,
+            titulo: item.tarefa.titulo,
+            justificativa:
+              "Dependências circulares ou não atendidas impedem a recomendação.",
+          });
+        }
+        break;
+      }
+    }
+
+    const arredondar = (valor) => Number(valor.toFixed(1));
+    const esforcoTotal = arredondar(esforcoExistente + esforcoSugerido);
+    const sobrecarga = esforcoExistente > capacidadeHoras;
+    const resumo =
+      candidatos.length === 0
+        ? sobrecarga
+          ? `Sobrecarga possível: as tarefas atuais têm esforço estimado em ${arredondar(esforcoExistente)}h para capacidade de ${capacidadeHoras}h. Não há tarefas disponíveis no backlog para recomendar.`
+          : "Não há tarefas disponíveis no backlog para recomendar."
+        : tarefasSugeridas.length === 0
+          ? sobrecarga
+            ? `Sobrecarga possível: as tarefas atuais têm esforço estimado em ${arredondar(esforcoExistente)}h para capacidade de ${capacidadeHoras}h. Nenhuma nova tarefa foi recomendada.`
+            : `Nenhuma tarefa foi recomendada: ${tarefasNaoSugeridas.length} tarefa(s) não atenderam aos limites de capacidade ou dependências.`
+          : `${tarefasSugeridas.length} tarefa(s) recomendada(s). Esforço total estimado: ${esforcoTotal}h de ${capacidadeHoras}h de capacidade.${sobrecarga ? " Sobrecarga possível nas tarefas já vinculadas." : ""}`;
+    const planejamento = {
+      id:
+        globalThis.crypto?.randomUUID?.() ??
+        `${Date.now()}-${Math.random()}`,
+      sprintId,
+      status: "pendente",
+      capacidadeHoras,
+      esforcoExistenteHoras: arredondar(esforcoExistente),
+      esforcoSugeridoHoras: arredondar(esforcoSugerido),
+      esforcoTotalHoras: esforcoTotal,
+      estimativa: true,
+      sobrecarga,
+      tarefasSugeridas,
+      tarefasNaoSugeridas,
+      resumo,
+    };
+
+    for (const anterior of this.planejamentos.values()) {
+      if (anterior.sprintId === sprintId && anterior.status === "pendente") {
+        anterior.status = "substituido";
+      }
+    }
+    this.planejamentos.set(planejamento.id, planejamento);
+    return this._copiarPlanejamento(planejamento);
   }
 
-  rejeitar(sugestao) {
-    if (!sugestao || sugestao.tipo !== "dependencia") {
-      throw new RangeError("Sugestão de dependência inválida.");
+  aprovarPlanejamento(planejamentoId) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    if (!planejamento || planejamento.status !== "pendente") {
+      throw new RangeError("O planejamento não está pendente de aprovação.");
     }
-    return { ...sugestao, status: "rejeitada" };
+
+    const sprint = this.store
+      .listarSprints()
+      .find((item) => item.id === planejamento.sprintId);
+    if (!sprint || sprint.status !== "ativa") {
+      throw new RangeError("A Sprint do planejamento não está disponível.");
+    }
+    const tarefas = this.store.listar();
+    const idsAlocados = new Set(
+      this.store
+        .listarSprints()
+        .filter(
+          (item) =>
+            item.status === "ativa" && item.id !== planejamento.sprintId,
+        )
+        .flatMap((item) => item.tarefaIds),
+    );
+    const idsIncluidos = new Set(
+      planejamento.tarefasSugeridas.map((tarefa) => tarefa.tarefaId),
+    );
+    const idsConcluidos = new Set(
+      tarefas
+        .filter(
+          (tarefa) =>
+            tarefa.status === "concluido" || tarefa.concluida === true,
+        )
+        .map((tarefa) => tarefa.id),
+    );
+    for (const sugestao of planejamento.tarefasSugeridas) {
+      const tarefa = tarefas.find((item) => item.id === sugestao.tarefaId);
+      if (
+        !tarefa ||
+        tarefa.status !== "novo" ||
+        tarefa.concluida === true ||
+        sprint.tarefaIds.includes(tarefa.id) ||
+        idsAlocados.has(tarefa.id)
+      ) {
+        throw new RangeError(
+          "O backlog mudou; gere novamente as recomendações antes de aprovar.",
+        );
+      }
+      if (
+        sugestao.dependencias.some(
+          (id) =>
+            !sprint.tarefaIds.includes(id) &&
+            !idsIncluidos.has(id) &&
+            !idsConcluidos.has(id),
+        )
+      ) {
+        throw new RangeError(
+          "Uma dependência mudou; gere novamente as recomendações antes de aprovar.",
+        );
+      }
+    }
+
+    this.store.adicionarTarefasASprint(
+      planejamento.sprintId,
+      planejamento.tarefasSugeridas.map((tarefa) => tarefa.tarefaId),
+    );
+    planejamento.status = "aprovado";
+    return this._copiarPlanejamento(planejamento);
   }
 
-  modificar(sugestao, bloqueadoraId) {
-    if (!sugestao || sugestao.tipo !== "dependencia") {
-      throw new RangeError("Sugestão de dependência inválida.");
+  rejeitarPlanejamento(planejamentoId) {
+    const planejamento = this.planejamentos.get(planejamentoId);
+    if (!planejamento || planejamento.status !== "pendente") {
+      throw new RangeError("O planejamento não está pendente de decisão.");
     }
-    return this.sugerir(sugestao.bloqueadaId, bloqueadoraId);
+    planejamento.status = "rejeitado";
+    return this._copiarPlanejamento(planejamento);
   }
 }
+
+export { ClassificadorIA as ClassificadorTarefas };
