@@ -47,6 +47,97 @@ function normalizarPrazo(prazo) {
   return valor;
 }
 
+function normalizarUrlGitHub(valor, obrigatoria = false) {
+  if ((valor === null || valor === undefined || valor === "") && !obrigatoria) {
+    return null;
+  }
+  if (typeof valor !== "string" || !valor.trim()) {
+    throw new RangeError("O link do GitHub é inválido.");
+  }
+  let url;
+  try {
+    url = new URL(valor.trim());
+  } catch {
+    throw new RangeError("O link do GitHub é inválido.");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== "github.com" ||
+    url.username ||
+    url.password
+  ) {
+    throw new RangeError("Os links relacionados devem pertencer ao GitHub.");
+  }
+  return url.href;
+}
+
+function normalizarEventoGitHub(evento) {
+  if (!evento || typeof evento !== "object" || Array.isArray(evento)) {
+    throw new RangeError("O evento do GitHub é inválido.");
+  }
+  if (evento.tipo === "branch") {
+    const nome =
+      typeof evento.nome === "string" ? evento.nome.trim() : "";
+    const sha = typeof evento.sha === "string" ? evento.sha.trim() : "";
+    if (!nome || !sha) {
+      throw new RangeError("Branch precisa de nome e commit principal.");
+    }
+    return {
+      tipo: "branch",
+      nome,
+      sha,
+      url: normalizarUrlGitHub(evento.url, true),
+    };
+  }
+  if (evento.tipo === "commit") {
+    const sha = typeof evento.sha === "string" ? evento.sha.trim() : "";
+    const mensagem =
+      typeof evento.mensagem === "string" ? evento.mensagem.trim() : "";
+    if (!sha || !mensagem) {
+      throw new RangeError("Commit precisa de SHA e mensagem.");
+    }
+    const data =
+      typeof evento.data === "string" && evento.data.trim()
+        ? evento.data.trim()
+        : null;
+    if (data !== null && Number.isNaN(Date.parse(data))) {
+      throw new RangeError("A data do commit é inválida.");
+    }
+    return {
+      tipo: "commit",
+      sha,
+      mensagem,
+      url: normalizarUrlGitHub(evento.url),
+      data,
+    };
+  }
+  if (evento.tipo === "pull_request") {
+    const titulo =
+      typeof evento.titulo === "string" ? evento.titulo.trim() : "";
+    const branch =
+      typeof evento.branch === "string" && evento.branch.trim()
+        ? evento.branch.trim()
+        : null;
+    if (
+      !Number.isInteger(evento.numero) ||
+      evento.numero <= 0 ||
+      !titulo ||
+      !["open", "closed", "merged"].includes(evento.estado)
+    ) {
+      throw new RangeError("Pull Request precisa de número, título e status válidos.");
+    }
+    return {
+      tipo: "pull_request",
+      numero: evento.numero,
+      titulo,
+      estado: evento.estado,
+      url: normalizarUrlGitHub(evento.url, true),
+      branch,
+    };
+  }
+  throw new RangeError("Tipo de evento do GitHub não suportado.");
+}
+
 function normalizarDataAnalise(data) {
   if (data === undefined) return new Date().toISOString().slice(0, 10);
   if (data instanceof Date && !Number.isNaN(data.getTime())) {
@@ -368,8 +459,46 @@ export class IntegracaoGitHub {
     return dados;
   }
 
+  async _obterListaPaginada(recurso, parametros = "") {
+    const todos = [];
+    let pagina = 1;
+    while (true) {
+      const dados = await this._obter(
+        `${this._caminhoRepositorio(recurso, parametros)}&page=${pagina}`,
+      );
+      if (!Array.isArray(dados)) {
+        throw new Error(`Resposta inválida ao consultar ${recurso} do GitHub.`);
+      }
+      todos.push(...dados);
+      if (dados.length < 100) return todos;
+      pagina += 1;
+    }
+  }
+
+  _normalizarCommits(commits) {
+    if (
+      commits.some(
+        (commit) =>
+          !commit ||
+          typeof commit.sha !== "string" ||
+          typeof commit.commit?.message !== "string",
+      )
+    ) {
+      throw new Error("O GitHub retornou commits em formato inválido.");
+    }
+    return commits.map((commit) => ({
+      sha: commit.sha,
+      mensagem: commit.commit.message,
+      url: typeof commit.html_url === "string" ? commit.html_url : null,
+      data:
+        typeof commit.commit.author?.date === "string"
+          ? commit.commit.author.date
+          : null,
+    }));
+  }
+
   async consultarBranches() {
-    const branches = await this._obterLista("branches");
+    const branches = await this._obterListaPaginada("branches");
     if (
       branches.some(
         (branch) =>
@@ -385,30 +514,31 @@ export class IntegracaoGitHub {
       nome: branch.name,
       sha: branch.commit.sha,
       protegida: branch.protected === true,
+      url:
+        `https://github.com/${this.repositorio.owner}/` +
+        `${this.repositorio.repo}/tree/` +
+        branch.name.split("/").map(encodeURIComponent).join("/"),
     }));
   }
 
   async consultarCommits() {
-    const commits = await this._obterLista("commits");
-    if (
-      commits.some(
-        (commit) =>
-          !commit ||
-          typeof commit.sha !== "string" ||
-          typeof commit.commit?.message !== "string",
-      )
-    ) {
-      throw new Error("O GitHub retornou commits em formato inválido.");
+    const commits = await this._obterListaPaginada("commits");
+    return this._normalizarCommits(commits);
+  }
+
+  async consultarCommitsDaBranch(branch) {
+    if (typeof branch !== "string" || !branch.trim()) {
+      throw new RangeError("Informe uma branch para consultar commits.");
     }
-    return commits.map((commit) => ({
-      sha: commit.sha,
-      mensagem: commit.commit.message,
-      url: typeof commit.html_url === "string" ? commit.html_url : null,
-    }));
+    const commits = await this._obterListaPaginada(
+      "commits",
+      `&sha=${encodeURIComponent(branch.trim())}`,
+    );
+    return this._normalizarCommits(commits);
   }
 
   async consultarPullRequests() {
-    const pullRequests = await this._obterLista("pulls", "&state=all");
+    const pullRequests = await this._obterListaPaginada("pulls", "&state=all");
     if (
       pullRequests.some(
         (pullRequest) =>
@@ -423,11 +553,17 @@ export class IntegracaoGitHub {
     return pullRequests.map((pullRequest) => ({
       numero: pullRequest.number,
       titulo: pullRequest.title,
-      estado: pullRequest.state,
+      estado: pullRequest.merged_at ? "merged" : pullRequest.state,
       url:
         typeof pullRequest.html_url === "string"
           ? pullRequest.html_url
           : null,
+      branch:
+        typeof pullRequest.head?.ref === "string"
+          ? pullRequest.head.ref
+          : null,
+      descricao:
+        typeof pullRequest.body === "string" ? pullRequest.body : "",
     }));
   }
 
@@ -445,6 +581,90 @@ export class IntegracaoGitHub {
       branches,
       commits,
       pullRequests,
+    };
+  }
+
+  _tarefaDaBranch(branch, tarefas) {
+    return tarefas.find((tarefa) => {
+      const prefixo = `todolab/${tarefa.id}`;
+      return (
+        branch === prefixo ||
+        branch.startsWith(`${prefixo}/`) ||
+        branch.startsWith(`${prefixo}-`)
+      );
+    });
+  }
+
+  async sincronizarTarefas(store) {
+    if (
+      !store ||
+      typeof store.listar !== "function" ||
+      typeof store.registrarEventosGitHub !== "function"
+    ) {
+      throw new TypeError("Um TodoStore válido é obrigatório.");
+    }
+    if (!this.repositorio) {
+      throw new RangeError("Conecte um repositório antes de sincronizar.");
+    }
+
+    const [branches, pullRequests] = await Promise.all([
+      this.consultarBranches(),
+      this.consultarPullRequests(),
+    ]);
+    const tarefas = store.listar();
+    const eventos = [];
+    const tarefaPorBranch = new Map();
+
+    for (const branch of branches) {
+      const tarefa = this._tarefaDaBranch(branch.nome, tarefas);
+      if (!tarefa) continue;
+      tarefaPorBranch.set(branch.nome, tarefa);
+      eventos.push({
+        tarefaId: tarefa.id,
+        evento: {
+          tipo: "branch",
+          nome: branch.nome,
+          sha: branch.sha,
+          url: branch.url,
+        },
+      });
+    }
+
+    for (const [nomeBranch, tarefa] of tarefaPorBranch) {
+      const commits = await this.consultarCommitsDaBranch(nomeBranch);
+      for (const commit of commits) {
+        eventos.push({
+          tarefaId: tarefa.id,
+          evento: { tipo: "commit", ...commit },
+        });
+      }
+    }
+
+    for (const pullRequest of pullRequests) {
+      const tarefa =
+        tarefaPorBranch.get(pullRequest.branch) ??
+        (pullRequest.branch
+          ? this._tarefaDaBranch(pullRequest.branch, tarefas)
+          : null);
+      if (!tarefa) continue;
+      eventos.push({
+        tarefaId: tarefa.id,
+        evento: {
+          tipo: "pull_request",
+          numero: pullRequest.numero,
+          titulo: pullRequest.titulo,
+          estado: pullRequest.estado,
+          url: pullRequest.url,
+          branch: pullRequest.branch,
+        },
+      });
+    }
+
+    const resultado = store.registrarEventosGitHub(eventos);
+    return {
+      repositorio: this.repositorio.nome,
+      tarefasAssociadas: [...new Set(eventos.map((item) => item.tarefaId))],
+      ...resultado,
     };
   }
 }
@@ -1404,6 +1624,114 @@ export class TodoStore {
       estimativa: true,
       fatores,
     };
+  }
+
+  obterHistoricoGitHub(tarefaOuId) {
+    const tarefa =
+      typeof tarefaOuId === "string"
+        ? this.tarefas.find((item) => item.id === tarefaOuId)
+        : this.tarefas.find((item) => item.id === tarefaOuId?.id);
+    const historico = tarefa?.historicoGitHub;
+    return {
+      branches: Array.isArray(historico?.branches)
+        ? historico.branches.map((evento) => ({ ...evento }))
+        : [],
+      commits: Array.isArray(historico?.commits)
+        ? historico.commits.map((evento) => ({ ...evento }))
+        : [],
+      pullRequests: Array.isArray(historico?.pullRequests)
+        ? historico.pullRequests.map((evento) => ({ ...evento }))
+        : [],
+    };
+  }
+
+  registrarEventosGitHub(entradas) {
+    if (!Array.isArray(entradas)) {
+      throw new RangeError("Os eventos do GitHub devem ser informados em uma lista.");
+    }
+
+    const historicosPorTarefa = new Map();
+    const tarefasPorId = new Map();
+    const eventosDeAuditoria = [];
+    const estatisticas = { novos: 0, atualizados: 0, duplicados: 0 };
+
+    for (const entrada of entradas) {
+      if (
+        !entrada ||
+        typeof entrada !== "object" ||
+        typeof entrada.tarefaId !== "string" ||
+        !entrada.tarefaId.trim()
+      ) {
+        throw new RangeError("Cada evento precisa identificar uma tarefa.");
+      }
+      const tarefaId = entrada.tarefaId.trim();
+      const tarefa = this.tarefas.find((item) => item.id === tarefaId);
+      if (!tarefa) {
+        throw new RangeError("O evento do GitHub referencia uma tarefa inexistente.");
+      }
+      const evento = normalizarEventoGitHub(entrada.evento);
+      let historico = historicosPorTarefa.get(tarefaId);
+      if (!historico) {
+        historico = this.obterHistoricoGitHub(tarefa);
+        historicosPorTarefa.set(tarefaId, historico);
+        tarefasPorId.set(tarefaId, tarefa);
+      }
+
+      const colecao =
+        evento.tipo === "branch"
+          ? historico.branches
+          : evento.tipo === "commit"
+            ? historico.commits
+            : historico.pullRequests;
+      const chave =
+        evento.tipo === "branch"
+          ? evento.nome
+          : evento.tipo === "commit"
+            ? evento.sha
+            : evento.numero;
+      const indice = colecao.findIndex((item) =>
+        evento.tipo === "branch"
+          ? item.nome === chave
+          : evento.tipo === "commit"
+            ? item.sha === chave
+            : item.numero === chave,
+      );
+      if (indice === -1) {
+        colecao.push(evento);
+        estatisticas.novos += 1;
+        eventosDeAuditoria.push({ tarefaId, evento });
+      } else if (JSON.stringify(colecao[indice]) === JSON.stringify(evento)) {
+        estatisticas.duplicados += 1;
+      } else {
+        colecao[indice] = evento;
+        estatisticas.atualizados += 1;
+        eventosDeAuditoria.push({ tarefaId, evento });
+      }
+    }
+
+    if (eventosDeAuditoria.length === 0) return estatisticas;
+    return executarAlteracao(this, () => {
+      for (const [tarefaId, historico] of historicosPorTarefa) {
+        if (
+          eventosDeAuditoria.some((evento) => evento.tarefaId === tarefaId)
+        ) {
+          tarefasPorId.get(tarefaId).historicoGitHub = historico;
+        }
+      }
+      for (const { tarefaId, evento } of eventosDeAuditoria) {
+        const identificador =
+          evento.tipo === "branch"
+            ? evento.nome
+            : evento.tipo === "commit"
+              ? evento.sha
+              : evento.numero;
+        this.registrarEvento(tarefaId, "github_sincronizar", {
+          tipo: evento.tipo,
+          identificador,
+        });
+      }
+      return estatisticas;
+    });
   }
 
   carregarAuditoria() {
