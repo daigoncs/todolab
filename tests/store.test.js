@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AssistenteIA, TodoStore } from "../src/store.js";
+import { AssistenteIA, TodoStore, IntegradorIA } from "../src/store.js";
 
 export function testarAdicionarTarefa() {
   const dados = new Map();
@@ -1058,7 +1058,7 @@ export async function testarAssistenteIA() {
     await assert.rejects(
       new AssistenteIA(provedorInvalido).interpretar("Criar uma tarefa"),
       /Resposta incompatível|Resposta inválida|Erro de comunicação/,
-    );
+          );
   }
 
   assert.throws(
@@ -1070,4 +1070,108 @@ export async function testarAssistenteIA() {
 test(
   "assistente interpreta solicitações e rejeita respostas inválidas",
   testarAssistenteIA,
+);
+export function testarIntegracaoAssistenteGerenciamento() {
+  const dados = new Map();
+  const armazenamento = {
+    getItem(chave) {
+      return dados.get(chave) ?? null;
+    },
+    setItem(chave, valor) {
+      dados.set(chave, valor);
+    },
+  };
+  const store = new TodoStore(armazenamento);
+  const integrador = new IntegradorIA(store);
+
+  const propostaCriacao = integrador.prepararCriacao({
+    titulo: "  Revisar requisitos  ",
+    prioridade: "alta",
+    prazo: "2026-12-10",
+  });
+  assert.equal(propostaCriacao.tipo, "criar");
+  assert.equal(propostaCriacao.dados.titulo, "Revisar requisitos");
+  assert.equal(
+    store.listar().length,
+    0,
+    "preparar não deve criar automaticamente",
+  );
+
+  const criada = integrador.confirmar();
+  assert.equal(criada.titulo, "Revisar requisitos");
+  assert.equal(criada.prioridade, "alta");
+  assert.equal(criada.prazo, "2026-12-10");
+  assert.equal(store.listar().length, 1);
+
+  const propostaEdicao = integrador.prepararEdicao({
+    tarefaId: criada.id,
+    titulo: "  Revisar requisitos completos  ",
+    prioridade: "baixa",
+  });
+  assert.equal(propostaEdicao.tipo, "editar");
+  assert.equal(propostaEdicao.dados.titulo, "Revisar requisitos completos");
+  assert.equal(
+    criada.titulo,
+    "Revisar requisitos",
+    "preparar não deve editar automaticamente",
+  );
+
+  const editada = integrador.confirmar();
+  assert.equal(editada.titulo, "Revisar requisitos completos");
+  assert.equal(editada.prioridade, "baixa");
+  assert.equal(
+    editada.prazo,
+    "2026-12-10",
+    "deve preservar prazo não alterado",
+  );
+
+  integrador.prepararEdicao({
+    tarefaId: criada.id,
+    titulo: "Mudança cancelada",
+  });
+  integrador.cancelar();
+  assert.equal(store.listar()[0].titulo, "Revisar requisitos completos");
+  assert.equal(integrador.confirmar(), null);
+
+  for (const dadosInvalidos of [null, {}, { titulo: "" }, { titulo: "   " }]) {
+    assert.throws(
+      () => integrador.prepararCriacao(dadosInvalidos),
+      RangeError,
+      `deve rejeitar dados de criação: ${JSON.stringify(dadosInvalidos)}`,
+    );
+  }
+
+  assert.throws(
+    () => integrador.prepararEdicao({ tarefaId: "", titulo: "Teste" }),
+    /deve ser identificada/,
+  );
+  assert.throws(
+    () =>
+      integrador.prepararEdicao({
+        tarefaId: "id-inexistente",
+        titulo: "Teste",
+      }),
+    /não existe/,
+  );
+  assert.throws(
+    () => integrador.prepararEdicao({ tarefaId: criada.id }),
+    /Nenhuma alteração/,
+  );
+  assert.throws(
+    () =>
+      integrador.prepararEdicao({ tarefaId: criada.id, prioridade: "urgente" }),
+    /Prioridade inválida/,
+  );
+  assert.throws(
+    () =>
+      integrador.prepararEdicao({ tarefaId: criada.id, prazo: "2026-02-30" }),
+    /Prazo inválido/,
+  );
+
+  assert.throws(() => new IntegradorIA({}), /TodoStore válido é obrigatório/);
+}
+
+test(
+  "assistente prepara e confirma criação/edição sem alterar ao cancelar",
+  testarIntegracaoAssistenteGerenciamento,
 );

@@ -272,6 +272,179 @@ export class AssistenteIA {
     };
   }
 }
+export class IntegradorIA {
+  constructor(store) {
+    if (
+      !store ||
+      typeof store.adicionar !== "function" ||
+      typeof store.editar !== "function"
+    ) {
+      throw new TypeError("Um TodoStore válido é obrigatório.");
+    }
+    this.store = store;
+    this.operacaoPendente = null;
+  }
+
+  prepararCriacao(dados) {
+    if (!dados || typeof dados !== "object" || Array.isArray(dados)) {
+      throw new RangeError(
+        "Dados insuficientes para preparar a criação da tarefa.",
+      );
+    }
+    if (typeof dados.titulo !== "string" || !dados.titulo.trim()) {
+      throw new RangeError("O título é obrigatório para criar uma tarefa.");
+    }
+
+    this.operacaoPendente = {
+      tipo: "criar",
+      dados: {
+        titulo: dados.titulo.trim(),
+        prioridade: normalizarPrioridade(dados.prioridade),
+        prazo: normalizarPrazo(dados.prazo),
+      },
+      confirmada: false,
+    };
+    return this.obterOperacaoPendente();
+  }
+
+  prepararEdicao(dados) {
+    if (!dados || typeof dados !== "object" || Array.isArray(dados)) {
+      throw new RangeError(
+        "Dados insuficientes para preparar a edição da tarefa.",
+      );
+    }
+    if (typeof dados.tarefaId !== "string" || !dados.tarefaId.trim()) {
+      throw new RangeError("A tarefa a ser editada deve ser identificada.");
+    }
+
+    const tarefa = this.store.tarefas.find(
+      (item) => item.id === dados.tarefaId.trim(),
+    );
+    if (!tarefa) throw new RangeError("A tarefa informada não existe.");
+
+    const temTitulo = typeof dados.titulo === "string" && dados.titulo.trim();
+    const temPrioridade =
+      typeof dados.prioridade === "string" && dados.prioridade.trim();
+    const temPrazo = dados.prazo !== undefined;
+    if (!temTitulo && !temPrioridade && !temPrazo) {
+      throw new RangeError("Nenhuma alteração foi informada para a tarefa.");
+    }
+
+    const alteracoes = {};
+    if (temTitulo) alteracoes.titulo = dados.titulo.trim();
+    if (temPrioridade) {
+      const prioridadeInformada = dados.prioridade.trim().toLowerCase();
+      if (!PRIORIDADES_VALIDAS.includes(prioridadeInformada)) {
+        throw new RangeError("Prioridade inválida para a edição da tarefa.");
+      }
+      alteracoes.prioridade = normalizarPrioridade(dados.prioridade);
+    }
+    if (temPrazo) {
+      if (dados.prazo === null) {
+        alteracoes.prazo = null;
+      } else {
+        const prazo = normalizarPrazo(dados.prazo);
+        if (prazo === null)
+          throw new RangeError("Prazo inválido para a edição da tarefa.");
+        alteracoes.prazo = prazo;
+      }
+    }
+
+    this.operacaoPendente = {
+      tipo: "editar",
+      tarefaId: tarefa.id,
+      dados: {
+        titulo: alteracoes.titulo ?? tarefa.titulo,
+        prioridade: alteracoes.prioridade ?? tarefa.prioridade,
+        prazo: Object.prototype.hasOwnProperty.call(alteracoes, "prazo")
+          ? alteracoes.prazo
+          : tarefa.prazo,
+      },
+      alteracoes,
+      confirmada: false,
+    };
+    return this.obterOperacaoPendente();
+  }
+
+  obterOperacaoPendente() {
+    if (!this.operacaoPendente) return null;
+    return {
+      ...this.operacaoPendente,
+      dados: { ...this.operacaoPendente.dados },
+      ...(this.operacaoPendente.alteracoes
+        ? { alteracoes: { ...this.operacaoPendente.alteracoes } }
+        : {}),
+    };
+  }
+
+  confirmar() {
+    if (!this.operacaoPendente) return null;
+
+    if (this.operacaoPendente.tipo === "criar") {
+      const { titulo, prioridade, prazo } = this.operacaoPendente.dados;
+      const tarefa = this.store.adicionar(titulo, prioridade, prazo);
+      this.operacaoPendente = null;
+      return tarefa;
+    }
+
+    const tarefa = this.store.tarefas.find(
+      (item) => item.id === this.operacaoPendente.tarefaId,
+    );
+    if (!tarefa) {
+      this.operacaoPendente = null;
+      throw new RangeError("A tarefa preparada não existe mais.");
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(
+        this.operacaoPendente.alteracoes,
+        "titulo",
+      )
+    ) {
+      this.store.editar(tarefa.id, this.operacaoPendente.alteracoes.titulo);
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(
+        this.operacaoPendente.alteracoes,
+        "prioridade",
+      ) ||
+      Object.prototype.hasOwnProperty.call(
+        this.operacaoPendente.alteracoes,
+        "prazo",
+      )
+    ) {
+      const atualizada = this.store.tarefas.find(
+        (item) => item.id === tarefa.id,
+      );
+      if (
+        Object.prototype.hasOwnProperty.call(
+          this.operacaoPendente.alteracoes,
+          "prioridade",
+        )
+      ) {
+        atualizada.prioridade = this.operacaoPendente.alteracoes.prioridade;
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(
+          this.operacaoPendente.alteracoes,
+          "prazo",
+        )
+      ) {
+        atualizada.prazo = this.operacaoPendente.alteracoes.prazo;
+      }
+      this.store.salvar();
+    }
+
+    const resultado = this.store.tarefas.find((item) => item.id === tarefa.id);
+    this.operacaoPendente = null;
+    return resultado;
+  }
+
+  cancelar() {
+    this.operacaoPendente = null;
+  }
+}
 
 export class TodoStore {
   constructor(armazenamento = globalThis.localStorage) {
