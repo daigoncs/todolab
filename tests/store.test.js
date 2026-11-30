@@ -6,6 +6,7 @@ import {
   IntegradorIA,
   ProvedorIA,
   ClassificadorIA,
+  GerenciadorDependencias,
 } from "../src/store.js";
 
 export function testarAdicionarTarefa() {
@@ -1408,4 +1409,95 @@ export async function testarClassificacaoAutomatica() {
 test(
   "classificação sugere níveis, dependências e estimações sem sobrescrever decisões manuais",
   testarClassificacaoAutomatica,
+);
+
+export function testarDependenciasDeTarefas() {
+  const dados = new Map();
+  const armazenamento = {
+    getItem(chave) {
+      return dados.get(chave) ?? null;
+    },
+    setItem(chave, valor) {
+      dados.set(chave, valor);
+    },
+  };
+  const store = new TodoStore(armazenamento);
+  const tarefaA = store.adicionar("Tarefa A");
+  const tarefaB = store.adicionar("Tarefa B");
+  const tarefaC = store.adicionar("Tarefa C");
+  const tarefaD = store.adicionar("Tarefa D");
+
+  assert.deepEqual(store.obterDependencias(tarefaA.id), []);
+  assert.equal(store.estaBloqueada(tarefaA.id), false);
+
+  store.criarDependencia(tarefaA.id, tarefaB.id);
+  assert.deepEqual(store.obterDependencias(tarefaA.id), [tarefaB.id]);
+  assert.deepEqual(
+    store.listarBloqueadoras(tarefaA.id).map((t) => t.id),
+    [tarefaB.id],
+  );
+  assert.deepEqual(
+    store.listarBloqueadas(tarefaB.id).map((t) => t.id),
+    [tarefaA.id],
+  );
+  assert.equal(store.estaBloqueada(tarefaA.id), true);
+
+  store.alternar(tarefaB.id);
+  assert.equal(store.estaBloqueada(tarefaA.id), false);
+
+  store.alternar(tarefaB.id);
+  store.criarDependencia(tarefaB.id, tarefaC.id);
+  assert.throws(
+    () => store.criarDependencia(tarefaC.id, tarefaA.id),
+    /dependência circular/,
+  );
+
+  assert.throws(
+    () => store.criarDependencia(tarefaA.id, tarefaA.id),
+    /depend[êe]ncia de si mesma|si mesma/,
+  );
+  assert.throws(() => store.criarDependencia(" ", tarefaB.id), /duas tarefas/);
+  assert.throws(
+    () => store.criarDependencia("inexistente", tarefaB.id),
+    /não existe/,
+  );
+
+  assert.equal(store.removerDependencia(tarefaA.id, tarefaB.id), true);
+  assert.equal(store.estaBloqueada(tarefaA.id), false);
+  assert.equal(store.removerDependencia(tarefaA.id, tarefaB.id), false);
+
+  store.criarDependencia(tarefaA.id, tarefaB.id);
+  const recarregada = new TodoStore(armazenamento);
+  assert.deepEqual(recarregada.obterDependencias(tarefaA.id), [tarefaB.id]);
+
+  recarregada.remover(tarefaB.id);
+  assert.deepEqual(recarregada.obterDependencias(tarefaA.id), []);
+
+  const gerenciador = new GerenciadorDependencias(store);
+  const sugestao = gerenciador.sugerir(tarefaC.id, tarefaD.id);
+  assert.equal(sugestao.status, "pendente");
+  assert.deepEqual(store.obterDependencias(tarefaC.id), []);
+
+  const aceita = gerenciador.aceitar(sugestao);
+  assert.equal(aceita.status, "aceita");
+  assert.deepEqual(store.obterDependencias(tarefaC.id), [tarefaD.id]);
+
+  const rejeitada = gerenciador.rejeitar(
+    gerenciador.sugerir(tarefaC.id, tarefaA.id),
+  );
+  assert.equal(rejeitada.status, "rejeitada");
+  assert.throws(
+    () =>
+      gerenciador.aceitar({
+        tipo: "dependencia",
+        bloqueadaId: "",
+        bloqueadoraId: "",
+      }),
+    /duas tarefas/,
+  );
+}
+
+test(
+  "dependências persistem, bloqueiam tarefas e impedem ciclos diretos ou indiretos",
+  testarDependenciasDeTarefas,
 );
