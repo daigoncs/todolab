@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AssistenteIA, TodoStore, IntegradorIA, ProvedorIA } from "../src/store.js";
+import {
+  AssistenteIA,
+  TodoStore,
+  IntegradorIA,
+  ProvedorIA,
+} from "../src/store.js";
 
 export function testarAdicionarTarefa() {
   const dados = new Map();
@@ -1058,7 +1063,7 @@ export async function testarAssistenteIA() {
     await assert.rejects(
       new AssistenteIA(provedorInvalido).interpretar("Criar uma tarefa"),
       /Resposta incompatível|Resposta inválida|Erro de comunicação/,
-          );
+    );
   }
 
   assert.throws(
@@ -1071,7 +1076,7 @@ test(
   "assistente interpreta solicitações e rejeita respostas inválidas",
   testarAssistenteIA,
 );
-export function testarIntegracaoAssistenteGerenciamento() {
+
 export function testarServicoIA() {
   const dados = new Map();
   const armazenamento = {
@@ -1208,7 +1213,7 @@ export async function testarIntegracaoComProvedorIA() {
 test(
   "integração de IA usa mock, chave segura, timeout e tratamento de erros",
   testarIntegracaoComProvedorIA,
-  );
+);
 
 export function testarIntegracaoAssistenteGerenciamento() {
   const dados = new Map();
@@ -1220,7 +1225,7 @@ export function testarIntegracaoAssistenteGerenciamento() {
       dados.set(chave, valor);
     },
   };
-  const store = new TodoStore(armazenamento);  
+  const store = new TodoStore(armazenamento);
   const integrador = new IntegradorIA(store);
 
   const propostaCriacao = integrador.prepararCriacao({

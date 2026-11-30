@@ -178,8 +178,9 @@ export class ProvedorIA {
     } finally {
       if (temporizador !== null) clearTimeout(temporizador);
     }
- 
-    resumirTarefa(tarefaId, resumo, autor = "usuario", origem = "usuario") {
+  }
+
+  resumirTarefa(tarefaId, resumo, autor = "usuario", origem = "usuario") {
     if (!this.store) return null;
     if (
       typeof tarefaId !== "string" ||
@@ -200,8 +201,7 @@ export class ProvedorIA {
         origem: origem === "ia" ? "ia" : "usuario",
       },
     );
-  
-    }
+  }
 }
 
 export class AssistenteIA {
